@@ -5,11 +5,26 @@ Script to clear the problematic main.py file from Pico W
 import serial
 import time
 import sys
+import glob
 
-def clear_main_py(port='/dev/tty.usbmodem1201', baud=115200):
+def find_usb_device():
+    """Find USB serial device (simple pattern matching)"""
+    # Try usbmodem first (macOS), then ACM (Linux)
+    devices = glob.glob('/dev/tty.usbmodem*') + glob.glob('/dev/ttyACM*')
+    return devices[0] if devices else None
+
+def clear_main_py(port=None, baud=115200):
     """Try to interrupt running program and remove main.py"""
+    # Auto-detect device if not specified
+    if port is None:
+        port = find_usb_device()
+        if port is None:
+            print("❌ No USB serial device found")
+            print("💡 Try manual recovery with BOOTSEL button")
+            return False
+    
     try:
-        print("🔧 Connecting to Pico W...")
+        print(f"🔧 Connecting to Pico W at {port}...")
         s = serial.Serial(port, baud, timeout=2)
         
         print("⏹️  Sending interrupt signals...")

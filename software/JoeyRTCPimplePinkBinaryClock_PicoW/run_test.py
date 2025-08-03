@@ -5,9 +5,26 @@ Run test scripts on Pico W
 import serial
 import time
 import sys
+import glob
 
-def run_test(test_file, device_port='/dev/tty.usbmodem1201', baud_rate=115200):
+def find_usb_device():
+    """Find USB serial device (simple pattern matching)"""
+    # Try usbmodem first (macOS), then ACM (Linux)
+    devices = glob.glob('/dev/tty.usbmodem*') + glob.glob('/dev/ttyACM*')
+    return devices[0] if devices else None
+
+def run_test(test_file, device_port=None, baud_rate=115200):
     """Run a test script on the Pico W"""
+    # Auto-detect device if not specified
+    if device_port is None:
+        device_port = find_usb_device()
+        if device_port is None:
+            print("❌ No USB serial device found")
+            print("💡 Make sure your Pico W is connected")
+            return
+    
+    print(f"📡 Using device: {device_port}")
+    
     try:
         s = serial.Serial(device_port, baud_rate, timeout=2)
         
@@ -57,9 +74,10 @@ if __name__ == "__main__":
         print("  python run_test.py test_web.py") 
         print("  python run_test.py test_binary_time.py")
         print("  python run_test.py main.py")
+        print("  python run_test.py test_leds.py /dev/tty.usbmodem1234  # manual device")
         sys.exit(1)
         
     test_file = sys.argv[1]
-    device_port = sys.argv[2] if len(sys.argv) > 2 else '/dev/tty.usbmodem1201'
+    device_port = sys.argv[2] if len(sys.argv) > 2 else None  # None triggers auto-detection
     
     run_test(test_file, device_port) 

@@ -1,12 +1,12 @@
 # Pimple Pink Binary Clock - MicroPython Makefile
 # This Makefile helps with MicroPython development workflow
 
-.PHONY: help install flash upload config test clean monitor deps lint format test-leds test-web test-binary test-main ip get-ip
+.PHONY: help install flash upload config test clean monitor deps lint format test-leds test-web test-binary test-main ip get-ip detect-device list-devices
 
 # Configuration
 PYTHON := python3
 PIP := pip3
-DEVICE_PORT := /dev/tty.usbmodem1201
+DEVICE_PORT := $(shell ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1 || echo "/dev/tty.usbmodem_NOT_FOUND")
 BAUD_RATE := 115200
 
 # Files to upload to Pico W
@@ -15,7 +15,7 @@ TEST_FILES := test_leds.py test_web.py test_binary_time.py
 
 # MicroPython firmware
 FIRMWARE_URL := https://micropython.org/resources/firmware/RPI_PICO_W-20250415-v1.25.0.uf2
-FIRMWARE_FILE := micropython-firmware-pico-w-290622.uf2
+FIRMWARE_FILE := RPI_PICO_W-20250415-v1.25.0.uf2
 
 # Colors for output
 RED := \033[0;31m
@@ -88,28 +88,38 @@ upload-manual: ## Manual upload with detailed debugging
 	@echo "$(YELLOW)Trying ampy upload...$(NC)"
 	@ampy -p $(DEVICE_PORT) put main.py || echo "$(RED)Upload failed$(NC)"
 
-upload: ## Upload Python files to Pico W
+upload: ## Upload Python files to Pico W (auto-detects device or uses DEVICE_PORT)
 	@echo "$(BLUE)📁 Uploading files to Pico W...$(NC)"
-	@if [ ! -c $(DEVICE_PORT) ]; then \
-		echo "$(YELLOW)⚠️  Device not found at $(DEVICE_PORT)$(NC)"; \
-		echo "$(YELLOW)Available devices:$(NC)"; \
-		ls /dev/tty* | grep -E "(ACM|USB|usbmodem)" || echo "No USB devices found"; \
-		echo "$(YELLOW)Update DEVICE_PORT in Makefile or set it: make upload DEVICE_PORT=/dev/ttyUSB0$(NC)"; \
-		exit 1; \
-	fi
-	@echo "$(BLUE)Stopping any running programs...$(NC)"
-	@$(PYTHON) -c "import serial; s=serial.Serial('$(DEVICE_PORT)', $(BAUD_RATE), timeout=1); s.write(b'\\x03\\x03\\x04'); s.close()" || true
-	@sleep 2
-	@for file in $(UPLOAD_FILES); do \
+	@if [ "$(DEVICE_PORT)" = "/dev/tty.usbmodem_NOT_FOUND" ] || [ -z "$(DEVICE_PORT)" ]; then \
+		echo "$(BLUE)🔍 Auto-detecting Pico W device...$(NC)"; \
+		DETECTED_PORT=$$(ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1); \
+		if [ -z "$$DETECTED_PORT" ]; then \
+			echo "$(RED)❌ No USB serial device found$(NC)"; \
+			echo "$(YELLOW)💡 Make sure your Pico W is connected$(NC)"; \
+			echo "$(YELLOW)📋 Available devices:$(NC)"; \
+			ls /dev/tty* 2>/dev/null | grep -E "(ACM|USB|usbmodem)" || echo "   No USB devices found"; \
+			echo "$(YELLOW)🔧 Manual override: make upload DEVICE_PORT=/dev/tty.usbmodem1234$(NC)"; \
+			exit 1; \
+		fi; \
+		echo "$(GREEN)✅ Auto-detected device: $$DETECTED_PORT$(NC)"; \
+		USE_PORT=$$DETECTED_PORT; \
+	else \
+		echo "$(GREEN)✅ Using specified device: $(DEVICE_PORT)$(NC)"; \
+		USE_PORT=$(DEVICE_PORT); \
+	fi; \
+	echo "$(BLUE)Stopping any running programs...$(NC)"; \
+	$(PYTHON) -c "import serial; s=serial.Serial('$$USE_PORT', $(BAUD_RATE), timeout=1); s.write(b'\\x03\\x03\\x04'); s.close()" || true; \
+	sleep 2; \
+	for file in $(UPLOAD_FILES); do \
 		if [ -f $$file ]; then \
 			echo "$(BLUE)Uploading $$file...$(NC)"; \
 			uploaded=false; \
 			for attempt in 1 2 3; do \
-				if ampy -p $(DEVICE_PORT) put $$file; then \
+				if ampy -p $$USE_PORT put $$file; then \
 					echo "$(GREEN)✅ Uploaded $$file with ampy$(NC)"; \
 					uploaded=true; \
 					break; \
-				elif command -v mpremote >/dev/null 2>&1 && mpremote connect $(DEVICE_PORT) cp $$file :$$file; then \
+				elif command -v mpremote >/dev/null 2>&1 && mpremote connect $$USE_PORT cp $$file :$$file; then \
 					echo "$(GREEN)✅ Uploaded $$file with mpremote$(NC)"; \
 					uploaded=true; \
 					break; \
@@ -120,15 +130,15 @@ upload: ## Upload Python files to Pico W
 			done; \
 			if [ "$$uploaded" = "false" ]; then \
 				echo "$(RED)❌ Failed to upload $$file after 3 attempts$(NC)"; \
-				echo "$(YELLOW)Try manually: ampy -p $(DEVICE_PORT) put $$file$(NC)"; \
+				echo "$(YELLOW)Try manually: ampy -p $$USE_PORT put $$file$(NC)"; \
 				exit 1; \
 			fi; \
 		else \
 			echo "$(RED)❌ File not found: $$file$(NC)"; \
 			exit 1; \
 		fi; \
-	done
-	@echo "$(GREEN)🎉 All files uploaded!$(NC)"
+	done; \
+	echo "$(GREEN)🎉 All files uploaded!$(NC)"
 
 install: ## Complete installation (flash + upload + config)
 	@echo "$(GREEN)🎉 Installation starting...$(NC)"
@@ -357,29 +367,48 @@ status: ## Show project status
 	@$(PYTHON) -c "import serial" 2>/dev/null && echo "  $(GREEN)✅ pyserial$(NC)" || echo "  $(RED)❌ pyserial$(NC)"
 	@command -v ampy >/dev/null 2>&1 && echo "  $(GREEN)✅ ampy$(NC)" || echo "  $(RED)❌ ampy$(NC)"
 
-test-leds: ## Run LED test script
+test-leds: ## Run LED test script (auto-detects device)
 	@echo "$(BLUE)🎨 Running LED test...$(NC)"
-	@$(PYTHON) run_test.py test_leds.py $(DEVICE_PORT)
+	@$(PYTHON) run_test.py test_leds.py
 
-test-web: ## Run web server test
+test-web: ## Run web server test (auto-detects device)
 	@echo "$(BLUE)🌐 Running web server test...$(NC)"
-	@$(PYTHON) run_test.py test_web.py $(DEVICE_PORT)
+	@$(PYTHON) run_test.py test_web.py
 	@echo "$(YELLOW)Note: Web server will keep running. Use make reset to stop.$(NC)"
 
-test-binary: ## Run binary time display test
+test-binary: ## Run binary time display test (auto-detects device)
 	@echo "$(BLUE)⏰ Running binary time test...$(NC)"
-	@$(PYTHON) run_test.py test_binary_time.py $(DEVICE_PORT)
+	@$(PYTHON) run_test.py test_binary_time.py
 
-test-main: ## Run main binary clock program
+test-main: ## Run main binary clock program (auto-detects device)
 	@echo "$(BLUE)🕐 Running main binary clock...$(NC)"
-	@$(PYTHON) run_test.py main.py $(DEVICE_PORT)
+	@$(PYTHON) run_test.py main.py
 	@echo "$(YELLOW)Note: Main program will keep running. Use make reset to stop.$(NC)"
 
-ip: ## Get Pico W IP address
+ip: ## Get Pico W IP address (auto-detects device)
 	@echo "$(BLUE)🔍 Getting Pico W IP address...$(NC)"
-	@$(PYTHON) get_ip.py $(DEVICE_PORT)
+	@$(PYTHON) get_ip.py
 
 get-ip: ip ## Alias for ip command
+
+detect-device: ## Auto-detect connected USB serial devices
+	@echo "$(BLUE)🔍 Auto-detecting USB serial devices...$(NC)"
+	@DETECTED_PORT=$$(ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1); \
+	if [ -n "$$DETECTED_PORT" ]; then \
+		echo "$(GREEN)✅ Found device: $$DETECTED_PORT$(NC)"; \
+	else \
+		echo "$(RED)❌ No USB serial devices found$(NC)"; \
+		echo "$(YELLOW)💡 Make sure your Pico W is connected$(NC)"; \
+	fi
+
+list-devices: ## List all USB serial devices
+	@echo "$(BLUE)📋 Listing USB serial devices...$(NC)"
+	@echo "$(YELLOW)usbmodem devices (macOS):$(NC)"
+	@ls /dev/tty.usbmodem* 2>/dev/null || echo "   None found"
+	@echo "$(YELLOW)ACM devices (Linux):$(NC)"
+	@ls /dev/ttyACM* 2>/dev/null || echo "   None found"
+	@echo "$(YELLOW)All tty devices with USB/ACM/usbmodem:$(NC)"
+	@ls /dev/tty* 2>/dev/null | grep -E "(ACM|USB|usbmodem)" || echo "   None found"
 
 # Default target
 .DEFAULT_GOAL := help 

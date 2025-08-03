@@ -13,7 +13,7 @@ from pathlib import Path
 
 # MicroPython firmware URL for Pico W
 MICROPYTHON_URL = "https://micropython.org/resources/firmware/RPI_PICO_W-20250415-v1.25.0.uf2"
-FIRMWARE_FILE = "micropython-firmware-pico-w-290622.uf2"
+FIRMWARE_FILE = "RPI_PICO_W-20250415-v1.25.0.uf2"
 
 def check_dependencies():
     """Check if required tools are installed"""
@@ -96,27 +96,40 @@ def flash_firmware():
         return False
 
 def find_serial_port():
-    """Find the serial port for the Pico W"""
+    """Find the serial port for the Pico W using simple detection"""
+    import glob
     import serial.tools.list_ports
     
-    ports = serial.tools.list_ports.comports()
-    for port in ports:
-        if "Pico" in port.description or "USB Serial" in port.description:
-            return port.device
+    # Simple pattern matching approach
+    devices = glob.glob('/dev/tty.usbmodem*') + glob.glob('/dev/ttyACM*')
     
-    # If no specific match, show all ports
-    print("Available serial ports:")
-    for i, port in enumerate(ports):
-        print(f"{i}: {port.device} - {port.description}")
-    
-    if ports:
-        try:
-            choice = int(input("Select port number: "))
-            return ports[choice].device
-        except (ValueError, IndexError):
-            print("Invalid selection")
-    
-    return None
+    if devices:
+        if len(devices) == 1:
+            print(f"✅ Found USB device: {devices[0]}")
+            return devices[0]
+        else:
+            print(f"🔍 Found {len(devices)} USB devices:")
+            for i, device in enumerate(devices):
+                print(f"  {i}: {device}")
+            
+            while True:
+                try:
+                    choice = int(input(f"Select device (0-{len(devices)-1}): "))
+                    if 0 <= choice < len(devices):
+                        selected = devices[choice]
+                        print(f"✅ Selected: {selected}")
+                        return selected
+                    else:
+                        print(f"❌ Please enter a number between 0 and {len(devices)-1}")
+                except ValueError:
+                    print("❌ Please enter a valid number")
+                except KeyboardInterrupt:
+                    print("\n🚫 Selection cancelled")
+                    return None
+    else:
+        print("❌ No USB serial devices found")
+        print("💡 Make sure your Pico W is connected")
+        return None
 
 def upload_files():
     """Upload Python files to Pico W"""
