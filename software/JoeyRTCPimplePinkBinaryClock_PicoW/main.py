@@ -6,7 +6,7 @@ A binary clock with NeoPixel display and web interface
 import network
 import socket
 import time
-import machine
+from machine import ADC
 import neopixel
 from machine import Pin, RTC
 import _thread
@@ -29,24 +29,16 @@ except ImportError:
     TIMEZONE_API_AVAILABLE = False
 
 # Import configuration
+from config import *
+
+# Try to import DFPlayer for MP3 playback
 try:
-    from config import *
+    from dfplayer import DFPlayer
+    DFPLAYER_AVAILABLE = True
+    print("DFPlayer module available")
 except ImportError:
-    # Fallback configuration if config.py is missing
-    WIFI_SSID = "YOUR_WIFI_NETWORK"
-    WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"
-    NEOPIXEL_PIN = 2
-    NUM_PIXELS = 10
-    TIMEZONE_OFFSET = -8
-    NTP_SERVER = "pool.ntp.org"
-    DEFAULT_BRIGHTNESS = 50
-    DEFAULT_MODE = "binary"
-    COLORS = {
-        'off': (0, 0, 0),
-        'on': (255, 20, 147),
-        'dim': (50, 5, 30),
-        'accent': (0, 255, 25)
-    }
+    print("DFPlayer module not available - MP3 playback disabled")
+    DFPLAYER_AVAILABLE = False
 
 # Make TIMEZONE_OFFSET mutable globally
 TIMEZONE_OFFSET = TIMEZONE_OFFSET
@@ -55,14 +47,104 @@ TIMEZONE_OFFSET = TIMEZONE_OFFSET
 np = neopixel.NeoPixel(Pin(NEOPIXEL_PIN), NUM_PIXELS)
 rtc = RTC()
 onboard_led = Pin("LED", Pin.OUT)
+dimmer = ADC(DIMMER_PIN)
+
+# Physical button setup
+button_4 = Pin(SWITCH_4_PIN, Pin.IN, Pin.PULL_UP)
+last_button_state = 1
+button_pressed = False
+
+# DFPlayer setup
+dfplayer = None
+if DFPLAYER_AVAILABLE:
+    try:
+        # DFPlayer connected to pins 1 (TX) and 2 (RX)
+        dfplayer = DFPlayer(uart_id=0, tx_pin_id=1, rx_pin_id=2)
+        time.sleep(0.2)  # Wait for DFPlayer to initialize
+        dfplayer.volume(25)  # Set volume (0-30)
+        print("DFPlayer initialized successfully")
+    except Exception as e:
+        print(f"DFPlayer initialization failed: {e}")
+        dfplayer = None
+        DFPLAYER_AVAILABLE = False
 
 # Global state
 current_time = None
 display_mode = DEFAULT_MODE
-brightness = DEFAULT_BRIGHTNESS
+brightness = DEFAULT_BRIGHTNESS # this is the software brightness multiplier
+max_brightness = 100 # this is the dimmer max brightness
 wifi_connected = False
 web_server_running = False
 clock_running = False
+detected_timezone_name = "Not detected"
+detected_timezone_offset = "Not detected"
+
+# LED test mode state
+led_test_mode = False
+led_states = [(0, 0, 0)] * NUM_PIXELS  # RGB values for each LED
+led_test_brightness = 50  # Test mode brightness (0-100)
+
+def read_dimmer_brightness():
+    """Read dimmer pin and convert to max brightness percentage"""
+    global max_brightness
+    try:
+        # Read ADC value (0-65535) and convert to percentage (10-100%)
+        adc_value = dimmer.read_u16()
+        max_brightness = int((adc_value / 65535) * 90 + 10)  # Scale to 10-100%
+        return max_brightness
+    except Exception as e:
+        print(f"Dimmer read error: {e}")
+        return 100  # Default to full if error
+
+def get_total_brightness():
+    """Calculate total brightness: max_brightness * slider_brightness"""
+    return int((max_brightness * brightness) / 100)
+
+def play_test_sound():
+    """Play a test sound from folder 01, file 001"""
+    if dfplayer and DFPLAYER_AVAILABLE:
+        try:
+            dfplayer.play(1, 1)  # Play file ./01/001.mp3
+            print("Playing test sound: 01/001.mp3")
+            return True
+        except Exception as e:
+            print(f"Error playing sound: {e}")
+            return False
+    else:
+        print("DFPlayer not available")
+        return False
+
+def play_chime():
+    """Play a time chime sound (different file)"""
+    if dfplayer and DFPLAYER_AVAILABLE:
+        try:
+            dfplayer.play(1, 2)  # Play file ./01/002.mp3
+            print("Playing chime: 01/002.mp3")
+            return True
+        except Exception as e:
+            print(f"Error playing chime: {e}")
+            return False
+    else:
+        print("DFPlayer not available")
+        return False
+
+def check_button_4():
+    """Check if button 4 is pressed and handle it"""
+    global last_button_state, button_pressed
+    
+    current_state = button_4.value()
+    
+    # Detect button press (falling edge - button is active low with pull-up)
+    if last_button_state == 1 and current_state == 0 and not button_pressed:
+        button_pressed = True
+        print("Button 4 pressed - playing sound")
+        play_test_sound()
+        return True
+    elif current_state == 1:
+        button_pressed = False
+    
+    last_button_state = current_state
+    return False
 
 class BinaryClock:
     def __init__(self):
@@ -86,13 +168,17 @@ class BinaryClock:
             
         # Calculate new display state
         new_buffer = [(0, 0, 0)] * NUM_PIXELS
-        
+
+        # Read dimmer pin to update max brightness
+        read_dimmer_brightness()
+        total_brightness = get_total_brightness()
+
         # Hours (0-11) - first 4 pixels (pixels 0-3)
         for h in range(4):
             if (display_hours >> h) & 1:  # Check bit h
                 color = COLORS['on']
-                if brightness < 100:
-                    color = tuple(int(c * brightness / 100) for c in color)
+                if total_brightness < 100:
+                    color = tuple(int(c * total_brightness / 100) for c in color)
                 new_buffer[h] = color
             else:
                 new_buffer[h] = COLORS['off']
@@ -101,8 +187,8 @@ class BinaryClock:
         for m in range(6):
             if (minutes >> m) & 1:  # Check bit m
                 color = COLORS['on']
-                if brightness < 100:
-                    color = tuple(int(c * brightness / 100) for c in color)
+                if total_brightness < 100:
+                    color = tuple(int(c * total_brightness / 100) for c in color)
                 new_buffer[m + 4] = color
             else:
                 new_buffer[m + 4] = COLORS['off']
@@ -121,10 +207,38 @@ class BinaryClock:
                     
     def display_rainbow(self):
         """Display a rainbow pattern"""
+        # Read dimmer pin to update max brightness
+        read_dimmer_brightness()
+        total_brightness = get_total_brightness()
+        
         for i in range(NUM_PIXELS):
             hue = (i * 360 // NUM_PIXELS + time.ticks_ms() // 50) % 360
-            rgb = self.hsv_to_rgb(hue, 100, brightness)
+            rgb = self.hsv_to_rgb(hue, 100, total_brightness)
             np[i] = rgb
+        np.write()
+        
+    def display_led_test(self):
+        """Display LEDs in test mode with individual control"""
+        global led_states, led_test_brightness
+        
+        # Read dimmer pin to update max brightness
+        read_dimmer_brightness()
+        
+        # Apply test brightness and dimmer to each LED
+        for i in range(NUM_PIXELS):
+            if i < len(led_states):
+                r, g, b = led_states[i]
+                # Apply test brightness percentage
+                r = int(r * led_test_brightness / 100)
+                g = int(g * led_test_brightness / 100)
+                b = int(b * led_test_brightness / 100)
+                # Apply dimmer max brightness
+                r = int(r * max_brightness / 100)
+                g = int(g * max_brightness / 100)
+                b = int(b * max_brightness / 100)
+                np[i] = (r, g, b)
+            else:
+                np[i] = (0, 0, 0)
         np.write()
         
     def hsv_to_rgb(self, h, s, v):
@@ -190,14 +304,14 @@ def connect_wifi():
 
 def auto_detect_timezone():
     """Auto-detect timezone based on IP location with DST support"""
-    global TIMEZONE_OFFSET
+    global TIMEZONE_OFFSET, detected_timezone_name, detected_timezone_offset
     
     if not TIMEZONE_API_AVAILABLE or not wifi_connected:
         print("Timezone auto-detection not available")
         return False
     
     try:
-        print("🌍 Auto-detecting timezone...")
+        print("Auto-detecting timezone...")
         
         # Use worldtimeapi.org for automatic timezone detection
         # This service detects timezone based on IP and handles DST automatically
@@ -211,6 +325,10 @@ def auto_detect_timezone():
             utc_offset = data.get('utc_offset', '+00:00')
             dst_active = data.get('dst', False)
             
+            # Store detected timezone info
+            detected_timezone_name = timezone_name
+            detected_timezone_offset = f"{utc_offset} (DST: {'Yes' if dst_active else 'No'})"
+            
             # Parse UTC offset (format: +05:30 or -08:00)
             sign = 1 if utc_offset[0] == '+' else -1
             hours = int(utc_offset[1:3])
@@ -222,7 +340,7 @@ def auto_detect_timezone():
             # Update global timezone
             TIMEZONE_OFFSET = int(detected_offset)  # Round to nearest hour for simplicity
             
-            print(f"✅ Timezone detected: {timezone_name}")
+            print(f"Timezone detected: {timezone_name}")
             print(f"   UTC offset: {utc_offset} (DST: {'Yes' if dst_active else 'No'})")
             print(f"   Set to: UTC{TIMEZONE_OFFSET:+d}")
             
@@ -230,12 +348,12 @@ def auto_detect_timezone():
             return True
             
         else:
-            print(f"❌ Timezone API error: {response.status_code}")
+            print(f"Timezone API error: {response.status_code}")
             response.close()
             return False
             
     except Exception as e:
-        print(f"❌ Timezone detection failed: {e}")
+        print(f"Timezone detection failed: {e}")
         try:
             response.close()
         except:
@@ -293,6 +411,8 @@ def test_clock_once():
             clock.display_binary_time(current_time[0], current_time[1], current_time[2])
         elif display_mode == "rainbow":
             clock.display_rainbow()
+        elif display_mode == "led_test":
+            clock.display_led_test()
         
         return True
     except Exception as e:
@@ -317,6 +437,11 @@ def clock_update_safe(duration=10):
                 clock.display_binary_time(current_time[0], current_time[1], current_time[2])
             elif display_mode == "rainbow":
                 clock.display_rainbow()
+            elif display_mode == "led_test":
+                clock.display_led_test()
+                
+            # Check physical button 4
+            check_button_4()
                 
             # Heartbeat
             if time.ticks_ms() % 2000 < 100:
@@ -390,224 +515,127 @@ def web_server_thread():
             pass
 
 def webpage():
-    """Generate the main web interface HTML"""
+    """Generate a compact web interface HTML"""
     current_time = get_current_time()
     time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
     
-    html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Pimple Pink Binary Clock</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body {{
-                background: #000;
-                color: #00ff19;
-                font-family: 'Courier New', monospace;
-                padding: 20px;
-                margin: 0;
-            }}
-            .header {{
-                text-align: center;
-                border: 2px solid #00ff19;
-                padding: 20px;
-                margin-bottom: 20px;
-                background: rgba(0, 255, 25, 0.1);
-            }}
-            .status {{
-                border: 1px solid #00ff19;
-                padding: 15px;
-                margin: 10px 0;
-                background: rgba(0, 255, 25, 0.05);
-            }}
-            .controls {{
-                display: flex;
-                flex-wrap: wrap;
-                gap: 10px;
-                margin: 20px 0;
-            }}
-            button {{
-                background: #000;
-                color: #00ff19;
-                border: 2px solid #00ff19;
-                padding: 10px 20px;
-                font-family: inherit;
-                cursor: pointer;
-                transition: all 0.3s;
-            }}
-            button:hover {{
-                background: #00ff19;
-                color: #000;
-            }}
-            .time-display {{
-                font-size: 2em;
-                text-align: center;
-                margin: 20px 0;
-                color: #ff1493;
-            }}
-            .slider-container {{
-                margin: 20px 0;
-            }}
-            .slider {{
-                width: 100%;
-                background: #333;
-                outline: none;
-            }}
-            select {{
-                background: #000;
-                color: #00ff19;
-                border: 2px solid #00ff19;
-                padding: 5px;
-                font-family: inherit;
-            }}
-        </style>
-        <script>
-            let currentTimezone = {TIMEZONE_OFFSET};
-            
-            function updateClock() {{
-                fetch('/status')
-                    .then(response => response.json())
-                    .then(data => {{
-                        document.getElementById('time').textContent = data.time;
-                        document.getElementById('mode-status').textContent = data.mode;
-                        document.getElementById('brightness-status').textContent = data.brightness + '%';
-                        document.getElementById('brightness-slider').value = data.brightness;
-                        document.getElementById('brightness-label').textContent = 'Brightness: ' + data.brightness + '%';
-                    }})
-                    .catch(err => console.log('Update failed:', err));
-            }}
-            
-            setInterval(updateClock, 1000);
-            
-            function sendCommand(cmd) {{
-                fetch('/' + cmd)
-                    .then(() => updateClock())
-                    .catch(err => console.log('Command failed:', err));
-            }}
-            
-            function setBrightness(value) {{
-                sendCommand('brightness/' + value);
-            }}
-            
-            function setTimezone() {{
-                const tz = document.getElementById('timezone').value;
-                sendCommand('timezone/' + tz);
-            }}
-            
-            // Auto-detect timezone on load
-            window.onload = function() {{
-                const detectedTZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
-                const tzOffset = new Date().getTimezoneOffset() / -60; // Convert to hours, flip sign
-                document.getElementById('detected-tz').textContent = detectedTZ + ' (UTC' + (tzOffset >= 0 ? '+' : '') + tzOffset + ')';
-                updateClock();
-            }}
-        </script>
-    </head>
-    <body>
-        <div class="header">
-            <h1>Pimple Pink Binary Clock</h1>
-            <p>Binary Clock Control Panel</p>
-        </div>
-        
-        <div class="time-display" id="time">
-            {time_str}
-        </div>
-        
-        <div class="status">
-            <h2>System Status</h2>
-            <p>WiFi: Connected</p>
-            <p>Current Time: <span id="time">{time_str}</span></p>
-            <p>Display Mode: <span id="mode-status">{display_mode}</span></p>
-            <p>Brightness: <span id="brightness-status">{brightness}%</span></p>
-            <p>Timezone: UTC{TIMEZONE_OFFSET:+d} (includes DST)</p>
-            <p>Browser timezone: <span id="detected-tz">Detecting...</span></p>
-        </div>
-        
-        <div class="controls">
-            <button onclick="sendCommand('mode/binary')">Binary Mode</button>
-            <button onclick="sendCommand('mode/rainbow')">Rainbow Mode</button>
-            <button onclick="sendCommand('sync')">Sync Time</button>
-            <button onclick="sendCommand('timezone/auto')" style="background: #0066cc; border-color: #0066cc;">🌍 Auto Timezone</button>
-            <button onclick="sendCommand('clear')">Clear Display</button>
-            <button onclick="sendCommand('stop')" style="background: #cc0000; border-color: #cc0000;">Stop System</button>
-        </div>
-        
-        <div class="slider-container">
-            <label for="brightness-slider" id="brightness-label">Brightness: {brightness}%</label>
-            <input type="range" id="brightness-slider" class="slider" min="10" max="100" value="{brightness}"
-                   onchange="setBrightness(this.value)">
-        </div>
-        
-        <div class="slider-container">
-            <label for="timezone">Timezone Offset (hours from UTC):</label>
-            <select id="timezone" onchange="setTimezone()">
-                <option value="-12">UTC-12 (Baker Island)</option>
-                <option value="-11">UTC-11 (American Samoa)</option>
-                <option value="-10">UTC-10 (Hawaii)</option>
-                <option value="-9">UTC-9 (Alaska)</option>
-                <option value="-8" {'selected' if TIMEZONE_OFFSET == -8 else ''}>UTC-8 (Pacific Time)</option>
-                <option value="-7" {'selected' if TIMEZONE_OFFSET == -7 else ''}>UTC-7 (Mountain Time)</option>
-                <option value="-6" {'selected' if TIMEZONE_OFFSET == -6 else ''}>UTC-6 (Central Time)</option>
-                <option value="-5" {'selected' if TIMEZONE_OFFSET == -5 else ''}>UTC-5 (Eastern Time)</option>
-                <option value="-4" {'selected' if TIMEZONE_OFFSET == -4 else ''}>UTC-4 (Atlantic Time)</option>
-                <option value="-3" {'selected' if TIMEZONE_OFFSET == -3 else ''}>UTC-3 (Argentina)</option>
-                <option value="-2" {'selected' if TIMEZONE_OFFSET == -2 else ''}>UTC-2 (Mid-Atlantic)</option>
-                <option value="-1" {'selected' if TIMEZONE_OFFSET == -1 else ''}>UTC-1 (Azores)</option>
-                <option value="0" {'selected' if TIMEZONE_OFFSET == 0 else ''}>UTC+0 (London/GMT)</option>
-                <option value="1" {'selected' if TIMEZONE_OFFSET == 1 else ''}>UTC+1 (Central Europe)</option>
-                <option value="2" {'selected' if TIMEZONE_OFFSET == 2 else ''}>UTC+2 (Eastern Europe)</option>
-                <option value="3" {'selected' if TIMEZONE_OFFSET == 3 else ''}>UTC+3 (Moscow)</option>
-                <option value="4" {'selected' if TIMEZONE_OFFSET == 4 else ''}>UTC+4 (Dubai)</option>
-                <option value="5" {'selected' if TIMEZONE_OFFSET == 5 else ''}>UTC+5 (Pakistan)</option>
-                <option value="6" {'selected' if TIMEZONE_OFFSET == 6 else ''}>UTC+6 (Bangladesh)</option>
-                <option value="7" {'selected' if TIMEZONE_OFFSET == 7 else ''}>UTC+7 (Thailand)</option>
-                <option value="8" {'selected' if TIMEZONE_OFFSET == 8 else ''}>UTC+8 (China/Singapore)</option>
-                <option value="9" {'selected' if TIMEZONE_OFFSET == 9 else ''}>UTC+9 (Japan/Korea)</option>
-                <option value="10" {'selected' if TIMEZONE_OFFSET == 10 else ''}>UTC+10 (Australia East)</option>
-                <option value="11" {'selected' if TIMEZONE_OFFSET == 11 else ''}>UTC+11 (Solomon Islands)</option>
-                <option value="12" {'selected' if TIMEZONE_OFFSET == 12 else ''}>UTC+12 (New Zealand)</option>
-            </select>
-        </div>
-        
-        <div class="status">
-            <h3>Binary Time Display</h3>
-            <p>First 4 LEDs: Hours (1-12) in binary</p>
-            <p>Last 6 LEDs: Minutes (0-59) in binary</p>
-            <p>Pink pixels = 1, Dark pixels = 0</p>
-            <p>Total: 10 LEDs</p>
-        </div>
-    </body>
-    </html>
-    """
+    # Compact HTML with minimal CSS and JavaScript
+    html = f"""<!DOCTYPE html>
+<html><head><title>Pimple Pink Binary Clock</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{{background:#000;color:#00ff19;font-family:monospace;padding:10px;margin:0}}
+.h{{text-align:center;border:2px solid #00ff19;padding:15px;margin-bottom:15px}}
+.s{{border:1px solid #00ff19;padding:10px;margin:5px 0}}
+.c{{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}}
+button{{background:#000;color:#00ff19;border:2px solid #00ff19;padding:8px 15px;cursor:pointer}}
+button:hover{{background:#00ff19;color:#000}}
+.t{{font-size:1.5em;text-align:center;margin:15px 0;color:#ff1493}}
+.grid{{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:15px 0;max-width:350px}}
+.led{{width:50px;height:50px;border:2px solid #00ff19;background:#000;color:#00ff19;font-size:10px;cursor:pointer;display:flex;align-items:center;justify-content:center}}
+.led.on{{background:#ff1493;color:#000}}
+.hide{{display:none}}
+.show{{display:block}}
+input,select{{background:#000;color:#00ff19;border:1px solid #00ff19;padding:3px}}
+.cp{{width:30px;height:30px;border:1px solid #00ff19;margin:3px;cursor:pointer;display:inline-block}}
+</style>
+<script>
+function u(){{fetch('/status').then(r=>r.json()).then(d=>{{try{{document.getElementById('time').textContent=d.time;document.getElementById('ms').textContent=d.mode;document.getElementById('bs').textContent=d.brightness+'%';document.getElementById('lc').className=d.mode==='led_test'?'show':'hide'}}catch(e){{}}}}).catch(e=>{{}})}}
+function s(c){{fetch('/'+c).then(()=>u()).catch(e=>console.log(e))}}
+function tl(i){{const b=document.getElementById('l'+i);const a=b.classList.contains('on');if(a){{s('led/'+i+'/0/0/0');b.classList.remove('on');b.style.backgroundColor='#000'}}else{{const r=document.getElementById('r').value||255;const g=document.getElementById('g').value||20;const bl=document.getElementById('b').value||147;s('led/'+i+'/'+r+'/'+g+'/'+bl);b.classList.add('on');b.style.backgroundColor='rgb('+r+','+g+','+bl+')'}}}}
+function sa(r,g,b){{for(let i=0;i<10;i++){{s('led/'+i+'/'+r+'/'+g+'/'+b);const bt=document.getElementById('l'+i);if(r===0&&g===0&&b===0){{bt.classList.remove('on');bt.style.backgroundColor='#000'}}else{{bt.classList.add('on');bt.style.backgroundColor='rgb('+r+','+g+','+b+')'}}}}}}
+function sp(r,g,b){{document.getElementById('r').value=r;document.getElementById('g').value=g;document.getElementById('b').value=b}}
+setInterval(u,2000);window.onload=u;
+</script>
+</head>
+<body>
+<div class="h"><h1>Pimple Binary Clock</h1><p>Control Panel</p></div>
+<div class="t" id="time">{time_str}</div>
+<div class="s"><h3>Status</h3><p>Time: <span id="time">{time_str}</span></p><p>Mode: <span id="ms">{display_mode}</span></p><p>Brightness: <span id="bs">{brightness}%</span></p><p><a href="/debug" style="color:#00ff19">Debug</a> | <a href="/ledtest" style="color:#ff6600">LED Test Page</a></p></div>
+<div class="c">
+<button onclick="s('mode/binary')">Binary</button>
+<button onclick="s('mode/rainbow')">Rainbow</button>
+<button onclick="s('mode/led_test')" style="background:#ff6600;border-color:#ff6600">LED Test</button>
+<button onclick="s('sync')">Sync Time</button>
+<button onclick="s('clear')">Clear</button>
+<button onclick="s('stop')" style="background:#c00;border-color:#c00">Stop</button>
+</div>
+<div class="c">
+<button onclick="s('play')" style="background:#f60;border-color:#f60">Test Sound</button>
+<button onclick="s('chime')" style="background:#90c;border-color:#90c">Chime</button>
+</div>
+<div style="margin:10px 0">
+<label>Brightness: <input type="range" min="10" max="100" value="{brightness}" onchange="s('brightness/'+this.value)"></label>
+</div>
+<div id="lc" class="hide">
+<div class="s"><h3 style="color:#ff6600">LED Test Mode</h3>
+<div class="grid">
+<button class="led" id="l0" onclick="tl(0)">0</button>
+<button class="led" id="l1" onclick="tl(1)">1</button>
+<button class="led" id="l2" onclick="tl(2)">2</button>
+<button class="led" id="l3" onclick="tl(3)">3</button>
+<button class="led" id="l4" onclick="tl(4)">4</button>
+<button class="led" id="l5" onclick="tl(5)">5</button>
+<button class="led" id="l6" onclick="tl(6)">6</button>
+<button class="led" id="l7" onclick="tl(7)">7</button>
+<button class="led" id="l8" onclick="tl(8)">8</button>
+<button class="led" id="l9" onclick="tl(9)">9</button>
+</div>
+<p>RGB: <input type="number" id="r" min="0" max="255" value="255" style="width:50px"> <input type="number" id="g" min="0" max="255" value="20" style="width:50px"> <input type="number" id="b" min="0" max="255" value="147" style="width:50px"></p>
+<div>
+<div class="cp" style="background:rgb(255,20,147)" onclick="sp(255,20,147)"></div>
+<div class="cp" style="background:rgb(255,0,0)" onclick="sp(255,0,0)"></div>
+<div class="cp" style="background:rgb(0,255,0)" onclick="sp(0,255,0)"></div>
+<div class="cp" style="background:rgb(0,0,255)" onclick="sp(0,0,255)"></div>
+<div class="cp" style="background:rgb(255,255,255)" onclick="sp(255,255,255)"></div>
+</div>
+<div class="c">
+<button onclick="sa(255,20,147)">All Pink</button>
+<button onclick="sa(255,255,255)">All White</button>
+<button onclick="sa(0,0,0)">All Off</button>
+</div>
+<p><label>LED Brightness: <input type="range" min="1" max="100" value="50" onchange="s('led_brightness/'+this.value)"></label></p>
+</div>
+</div>
+</body></html>"""
     return html
 
 def handle_simple_request(client_socket):
     """Handle simple web requests"""
-    global display_mode, brightness, TIMEZONE_OFFSET
+    global display_mode, brightness, TIMEZONE_OFFSET, led_test_mode, led_states, led_test_brightness
     
     try:
         request = client_socket.recv(1024).decode()
         print(f"Request: {request.split()[0:2] if request else 'Empty'}")
         
-        if 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone']):
+        if 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/play', '/chime', '/led/', '/led_brightness', '/test_led']):
             # Main page
             response_body = webpage()
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
             
         elif 'GET /status' in request:
-            # Status endpoint for AJAX updates
-            current_time = get_current_time()
-            time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
-            response_body = f'{{"time": "{time_str}", "mode": "{display_mode}", "brightness": {brightness}, "clock_running": {clock_running}}}'
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{response_body}"
+            # Status endpoint for AJAX updates - keep it simple and fast
+            try:
+                current_time = get_current_time()
+                time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
+                response_body = f'{{"time": "{time_str}", "mode": "{display_mode}", "brightness": {brightness}}}'
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
+            except Exception as e:
+                print(f"Status endpoint error: {e}")
+                response_body = f'{{"time": "ERROR", "mode": "{display_mode}", "brightness": {brightness}}}'
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
             
         elif 'GET /mode/' in request:
             # Change display mode
             if '/mode/binary' in request:
                 display_mode = 'binary'
+                led_test_mode = False
             elif '/mode/rainbow' in request:
                 display_mode = 'rainbow'
+                led_test_mode = False
+            elif '/mode/led_test' in request:
+                display_mode = 'led_test'
+                led_test_mode = True
             response_body = f"Mode changed to {display_mode}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
@@ -661,6 +689,123 @@ def handle_simple_request(client_socket):
             response_body = "Display cleared"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
+        elif 'GET /play' in request:
+            # Play test sound
+            if play_test_sound():
+                response_body = "Playing test sound"
+            else:
+                response_body = "Sound playback failed - DFPlayer not available"
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /chime' in request:
+            # Play chime sound
+            if play_chime():
+                response_body = "Playing chime"
+            else:
+                response_body = "Chime playback failed - DFPlayer not available"
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /led/' in request:
+            # Control individual LED: /led/INDEX/R/G/B
+            try:
+                print(f"LED request received: {request.split()[1] if request.split() else 'No URL'}")
+                parts = request.split('/')
+                if len(parts) >= 6:
+                    led_index = int(parts[2])
+                    r = max(0, min(255, int(parts[3])))
+                    g = max(0, min(255, int(parts[4])))
+                    b_part = parts[5].split()[0] if parts[5].split() else parts[5]
+                    b = max(0, min(255, int(b_part)))
+                    
+                    print(f"Setting LED {led_index} to RGB({r},{g},{b})")
+                    
+                    if 0 <= led_index < NUM_PIXELS:
+                        led_states[led_index] = (r, g, b)
+                        # Always update display immediately, regardless of mode
+                        try:
+                            clock.display_led_test()
+                            print(f"LED {led_index} updated successfully")
+                        except Exception as display_error:
+                            print(f"Display update error: {display_error}")
+                        response_body = f"OK"  # Keep response short
+                    else:
+                        response_body = f"Invalid LED index: {led_index} (max: {NUM_PIXELS-1})"
+                        print(response_body)
+                else:
+                    response_body = "Invalid format. Use: /led/INDEX/R/G/B"
+                    print(f"Invalid LED command format: {parts}")
+            except Exception as e:
+                response_body = f"Error: {e}"
+                print(f"LED command error: {e}")
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{response_body}"
+            
+        elif 'GET /led_brightness/' in request:
+            # Change LED test brightness
+            try:
+                print(f"LED brightness request: {request.split()[1] if request.split() else 'No URL'}")
+                parts = request.split('/')
+                for i, part in enumerate(parts):
+                    if part == 'led_brightness' and i + 1 < len(parts):
+                        brightness_value = int(parts[i + 1].split()[0])
+                        led_test_brightness = max(1, min(100, brightness_value))
+                        print(f"Setting LED brightness to {led_test_brightness}%")
+                        try:
+                            clock.display_led_test()  # Always update display
+                            print("LED brightness updated successfully")
+                        except Exception as display_error:
+                            print(f"Display update error: {display_error}")
+                        break
+            except Exception as e:
+                print(f"LED brightness error: {e}")
+            response_body = f"OK"  # Keep response short
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{response_body}"
+            
+        elif 'GET /test_led' in request:
+            # Simple LED test endpoint
+            try:
+                print("Testing LED 0 with pink color...")
+                led_states[0] = (255, 20, 147)  # Pink
+                clock.display_led_test()
+                response_body = "LED 0 set to pink - check your strip!"
+                print("LED test completed")
+            except Exception as e:
+                response_body = f"LED test failed: {e}"
+                print(f"LED test error: {e}")
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{response_body}"
+            
+        elif 'GET /debug' in request:
+            # Debug config values
+            import time as time_module
+            current_time = get_current_time()
+            utc_time = time_module.gmtime()
+            local_time = time_module.localtime(time_module.time() + TIMEZONE_OFFSET * 3600)
+            
+            debug_info = f"""Config Debug:
+DIMMER_PIN = {DIMMER_PIN if 'DIMMER_PIN' in globals() else 'NOT IMPORTED'}
+TIMEZONE_OFFSET = {TIMEZONE_OFFSET if 'TIMEZONE_OFFSET' in globals() else 'NOT IMPORTED'}
+brightness = {brightness}
+display_mode = {display_mode}
+Dimmer raw = {dimmer.read_u16()}
+Max brightness = {max_brightness}
+
+Audio Debug:
+DFPlayer available = {DFPLAYER_AVAILABLE}
+DFPlayer initialized = {"Yes" if dfplayer else "No"}
+Button 4 pin = {SWITCH_4_PIN}
+Button 4 state = {button_4.value()}
+
+Timezone Debug:
+Detected timezone: {detected_timezone_name}
+Detected offset: {detected_timezone_offset}
+Current timezone offset: UTC{TIMEZONE_OFFSET:+d}
+Config default timezone: UTC-5 (from config.py)
+
+Time Debug:
+Device time: {current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}
+UTC time: {utc_time[3]:02d}:{utc_time[4]:02d}:{utc_time[5]:02d}
+Local time: {local_time[3]:02d}:{local_time[4]:02d}:{local_time[5]:02d}"""
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{debug_info}"
+            
         elif 'GET /stop' in request:
             # Stop everything and prepare for upload
             stop_everything()
@@ -672,7 +817,21 @@ def handle_simple_request(client_socket):
             response_body = "Not Found"
             response = f"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
-        client_socket.send(response.encode())
+        # Send response - use simple send for small responses, chunked for large ones
+        try:
+            response_bytes = response.encode()
+            if len(response_bytes) < 2048:
+                # Small response - send all at once
+                client_socket.send(response_bytes)
+            else:
+                # Large response - send in chunks
+                chunk_size = 512
+                for i in range(0, len(response_bytes), chunk_size):
+                    chunk = response_bytes[i:i + chunk_size]
+                    client_socket.send(chunk)
+                    time.sleep(0.005)  # Small delay between chunks
+        except Exception as send_error:
+            print(f"Response send error: {send_error}")
         
     except Exception as e:
         print(f"Request error: {e}")
@@ -753,6 +912,11 @@ def main():
                     clock.display_binary_time(current_time[0], current_time[1], current_time[2])
                 elif display_mode == "rainbow":
                     clock.display_rainbow()
+                elif display_mode == "led_test":
+                    clock.display_led_test()
+                    
+                # Check physical button 4
+                check_button_4()
                     
                 # Heartbeat
                 if time.ticks_ms() % 2000 < 100:
