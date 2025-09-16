@@ -31,6 +31,15 @@ except ImportError:
 # Import configuration
 from config import *
 
+# Import LED test module
+try:
+    import led_test
+    LED_TEST_AVAILABLE = True
+    print("LED test module loaded")
+except ImportError:
+    print("LED test module not available")
+    LED_TEST_AVAILABLE = False
+
 # Try to import DFPlayer for MP3 playback
 try:
     from dfplayer import DFPlayer
@@ -49,8 +58,22 @@ rtc = RTC()
 onboard_led = Pin("LED", Pin.OUT)
 dimmer = ADC(DIMMER_PIN)
 
+# LED test controller (will be initialized after functions are defined)
+led_test_controller = None
+
 # Physical button setup
+button_1 = Pin(SWITCH_1_PIN, Pin.IN, Pin.PULL_UP)
+button_2 = Pin(SWITCH_2_PIN, Pin.IN, Pin.PULL_UP)
+button_3 = Pin(SWITCH_3_PIN, Pin.IN, Pin.PULL_UP)
 button_4 = Pin(SWITCH_4_PIN, Pin.IN, Pin.PULL_UP)
+
+# Button state tracking
+button_states = {
+    1: {'pin': button_1, 'last_state': 1, 'pressed': False},
+    2: {'pin': button_2, 'last_state': 1, 'pressed': False},
+    3: {'pin': button_3, 'last_state': 1, 'pressed': False},
+    4: {'pin': button_4, 'last_state': 1, 'pressed': False}
+}
 last_button_state = 1
 button_pressed = False
 
@@ -78,11 +101,10 @@ web_server_running = False
 clock_running = False
 detected_timezone_name = "Not detected"
 detected_timezone_offset = "Not detected"
+binary_direction = "L2R"  # "L2R" for left-to-right, "R2L" for right-to-left
 
-# LED test mode state
-led_test_mode = False
-led_states = [(0, 0, 0)] * NUM_PIXELS  # RGB values for each LED
-led_test_brightness = 50  # Test mode brightness (0-100)
+# LED test controller (will be initialized after hardware setup)
+led_test_controller = None
 
 def read_dimmer_brightness():
     """Read dimmer pin and convert to max brightness percentage"""
@@ -128,23 +150,32 @@ def play_chime():
         print("DFPlayer not available")
         return False
 
+def check_all_buttons():
+    """Check all buttons and update their states"""
+    global button_states
+    
+    for btn_num, btn_data in button_states.items():
+        current_state = btn_data['pin'].value()
+        
+        # Detect button press (falling edge - button is active low with pull-up)
+        if btn_data['last_state'] == 1 and current_state == 0 and not btn_data['pressed']:
+            btn_data['pressed'] = True
+            print(f"Button {btn_num} pressed")
+            if btn_num == 4:  # Keep button 4 sound functionality
+                play_test_sound()
+        elif current_state == 1:
+            btn_data['pressed'] = False
+        
+        btn_data['last_state'] = current_state
+
 def check_button_4():
-    """Check if button 4 is pressed and handle it"""
-    global last_button_state, button_pressed
-    
-    current_state = button_4.value()
-    
-    # Detect button press (falling edge - button is active low with pull-up)
-    if last_button_state == 1 and current_state == 0 and not button_pressed:
-        button_pressed = True
-        print("Button 4 pressed - playing sound")
-        play_test_sound()
-        return True
-    elif current_state == 1:
-        button_pressed = False
-    
-    last_button_state = current_state
-    return False
+    """Legacy function for backward compatibility"""
+    check_all_buttons()
+    return button_states[4]['pressed']
+
+def get_button_states():
+    """Get current button states for web interface"""
+    return {btn_num: not btn_data['pin'].value() for btn_num, btn_data in button_states.items()}
 
 class BinaryClock:
     def __init__(self):
@@ -174,8 +205,14 @@ class BinaryClock:
         total_brightness = get_total_brightness()
 
         # Hours (0-11) - first 4 pixels (pixels 0-3)
+        # Support both L2R and R2L bit order based on binary_direction
         for h in range(4):
-            if (display_hours >> h) & 1:  # Check bit h
+            if binary_direction == "L2R":
+                bit_position = 3 - h  # MSB on left: 3,2,1,0
+            else:  # R2L
+                bit_position = h      # LSB on left: 0,1,2,3
+                
+            if (display_hours >> bit_position) & 1:
                 color = COLORS['on']
                 if total_brightness < 100:
                     color = tuple(int(c * total_brightness / 100) for c in color)
@@ -184,8 +221,14 @@ class BinaryClock:
                 new_buffer[h] = COLORS['off']
         
         # Minutes (0-59) - next 6 pixels (pixels 4-9)
+        # Support both L2R and R2L bit order based on binary_direction
         for m in range(6):
-            if (minutes >> m) & 1:  # Check bit m
+            if binary_direction == "L2R":
+                bit_position = 5 - m  # MSB on left: 5,4,3,2,1,0
+            else:  # R2L
+                bit_position = m      # LSB on left: 0,1,2,3,4,5
+                
+            if (minutes >> bit_position) & 1:
                 color = COLORS['on']
                 if total_brightness < 100:
                     color = tuple(int(c * total_brightness / 100) for c in color)
@@ -218,28 +261,14 @@ class BinaryClock:
         np.write()
         
     def display_led_test(self):
-        """Display LEDs in test mode with individual control"""
-        global led_states, led_test_brightness
-        
-        # Read dimmer pin to update max brightness
-        read_dimmer_brightness()
-        
-        # Apply test brightness and dimmer to each LED
-        for i in range(NUM_PIXELS):
-            if i < len(led_states):
-                r, g, b = led_states[i]
-                # Apply test brightness percentage
-                r = int(r * led_test_brightness / 100)
-                g = int(g * led_test_brightness / 100)
-                b = int(b * led_test_brightness / 100)
-                # Apply dimmer max brightness
-                r = int(r * max_brightness / 100)
-                g = int(g * max_brightness / 100)
-                b = int(b * max_brightness / 100)
-                np[i] = (r, g, b)
-            else:
-                np[i] = (0, 0, 0)
-        np.write()
+        """Display LEDs in test mode with individual control - delegated to LED test module"""
+        if led_test_controller:
+            led_test_controller.display_led_test()
+        else:
+            # Fallback if LED test module not available
+            for i in range(NUM_PIXELS):
+                np[i] = COLORS['off']
+            np.write()
         
     def hsv_to_rgb(self, h, s, v):
         """Convert HSV to RGB"""
@@ -271,6 +300,10 @@ class BinaryClock:
 
 # Initialize clock
 clock = BinaryClock()
+
+# Initialize LED test controller now that functions are defined
+if LED_TEST_AVAILABLE:
+    led_test_controller = led_test.LEDTestController(np, read_dimmer_brightness, get_total_brightness)
 
 def connect_wifi():
     """Connect to WiFi network"""
@@ -440,8 +473,8 @@ def clock_update_safe(duration=10):
             elif display_mode == "led_test":
                 clock.display_led_test()
                 
-            # Check physical button 4
-            check_button_4()
+            # Check all physical buttons
+            check_all_buttons()
                 
             # Heartbeat
             if time.ticks_ms() % 2000 < 100:
@@ -514,6 +547,48 @@ def web_server_thread():
         except:
             pass
 
+def led_test_webpage():
+    """Generate LED test page HTML"""
+    current_time = get_current_time()
+    time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
+    
+    # Full LED test page with all functionality
+    html = f"""<!DOCTYPE html>
+<html><head><title>LED Test - Pimple Pink Binary Clock</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{{background:#000;color:#00ff19;font-family:monospace;padding:10px;margin:0}}
+.h{{text-align:center;border:2px solid #00ff19;padding:15px;margin-bottom:15px}}
+.s{{border:1px solid #00ff19;padding:10px;margin:5px 0}}
+.c{{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}}
+button{{background:#000;color:#00ff19;border:2px solid #00ff19;padding:8px 15px;cursor:pointer}}
+button:hover{{background:#00ff19;color:#000}}
+.t{{font-size:1.5em;text-align:center;margin:15px 0;color:#ff1493}}
+.grid{{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:15px 0;max-width:350px}}
+.led{{width:50px;height:50px;border:2px solid #00ff19;background:#000;color:#00ff19;font-size:10px;cursor:pointer;display:flex;align-items:center;justify-content:center}}
+.led.on{{background:#ff1493;color:#000}}
+input,select{{background:#000;color:#00ff19;border:1px solid #00ff19;padding:3px}}
+.cp{{width:30px;height:30px;border:1px solid #00ff19;margin:3px;cursor:pointer;display:inline-block}}
+</style>
+<script>
+function u(){{fetch('/status').then(r=>r.json()).then(d=>{{try{{document.getElementById('time').textContent=d.time}}catch(e){{}}}}).catch(e=>{{}})}}
+function s(c){{fetch('/'+c).then(()=>u()).catch(e=>console.log(e))}}
+{led_test.get_led_test_javascript() if LED_TEST_AVAILABLE else ""}
+setInterval(u,1000);window.onload=u;
+</script>
+</head>
+<body>
+<div class="h"><h1>LED Test Mode</h1><p>Individual LED Control</p></div>
+<div class="t" id="time">{time_str}</div>
+<div class="c">
+<button onclick="window.location.href='/'">Back to Main</button>
+<button onclick="s('mode/led_test')" style="background:#ff6600;border-color:#ff6600">Enable LED Test Mode</button>
+<button onclick="s('clear')">Clear All</button>
+</div>
+{led_test.get_led_test_web_ui() if LED_TEST_AVAILABLE else "<p>LED test module not available</p>"}
+</body></html>"""
+    return html
+
 def webpage():
     """Generate a compact web interface HTML"""
     current_time = get_current_time()
@@ -538,27 +613,39 @@ button:hover{{background:#00ff19;color:#000}}
 .show{{display:block}}
 input,select{{background:#000;color:#00ff19;border:1px solid #00ff19;padding:3px}}
 .cp{{width:30px;height:30px;border:1px solid #00ff19;margin:3px;cursor:pointer;display:inline-block}}
+.btn{{display:inline-block;width:40px;height:40px;border:2px solid #00ff19;background:#000;color:#00ff19;margin:3px;text-align:center;line-height:36px;font-size:12px}}
+.btn.pressed{{background:#ff1493;color:#000;border-color:#ff1493}}
+.debug{{font-size:12px;margin:5px 0}}
 </style>
 <script>
-function u(){{fetch('/status').then(r=>r.json()).then(d=>{{try{{document.getElementById('time').textContent=d.time;document.getElementById('ms').textContent=d.mode;document.getElementById('bs').textContent=d.brightness+'%';document.getElementById('lc').className=d.mode==='led_test'?'show':'hide'}}catch(e){{}}}}).catch(e=>{{}})}}
+function u(){{fetch('/status').then(r=>r.json()).then(d=>{{try{{document.getElementById('time').textContent=d.time;document.getElementById('ms').textContent=d.mode;document.getElementById('bs').textContent=d.brightness+'%';if(d.direction){{document.getElementById('dir').textContent=d.direction==='L2R'?'L->R':'R->L';const btn=document.getElementById('dir-btn');if(btn){{btn.textContent='Binary: '+(d.direction==='L2R'?'L->R':'R->L')}}}}if(d.dimmer_raw!==undefined){{document.getElementById('dr').textContent=d.dimmer_raw;document.getElementById('dp').textContent=d.dimmer_percent+'%'}}if(d.buttons){{for(let i=1;i<=4;i++){{const btn=document.getElementById('btn'+i);if(btn){{btn.className=d.buttons[i]?'btn pressed':'btn'}}}}}}}}catch(e){{}}}}).catch(e=>{{}})}}
 function s(c){{fetch('/'+c).then(()=>u()).catch(e=>console.log(e))}}
-function tl(i){{const b=document.getElementById('l'+i);const a=b.classList.contains('on');if(a){{s('led/'+i+'/0/0/0');b.classList.remove('on');b.style.backgroundColor='#000'}}else{{const r=document.getElementById('r').value||255;const g=document.getElementById('g').value||20;const bl=document.getElementById('b').value||147;s('led/'+i+'/'+r+'/'+g+'/'+bl);b.classList.add('on');b.style.backgroundColor='rgb('+r+','+g+','+bl+')'}}}}
-function sa(r,g,b){{for(let i=0;i<10;i++){{s('led/'+i+'/'+r+'/'+g+'/'+b);const bt=document.getElementById('l'+i);if(r===0&&g===0&&b===0){{bt.classList.remove('on');bt.style.backgroundColor='#000'}}else{{bt.classList.add('on');bt.style.backgroundColor='rgb('+r+','+g+','+b+')'}}}}}}
-function sp(r,g,b){{document.getElementById('r').value=r;document.getElementById('g').value=g;document.getElementById('b').value=b}}
-setInterval(u,2000);window.onload=u;
+{led_test.get_led_test_javascript() if LED_TEST_AVAILABLE else ""}
+setInterval(u,1000);window.onload=u;
 </script>
 </head>
 <body>
 <div class="h"><h1>Pimple Binary Clock</h1><p>Control Panel</p></div>
 <div class="t" id="time">{time_str}</div>
-<div class="s"><h3>Status</h3><p>Time: <span id="time">{time_str}</span></p><p>Mode: <span id="ms">{display_mode}</span></p><p>Brightness: <span id="bs">{brightness}%</span></p><p><a href="/debug" style="color:#00ff19">Debug</a> | <a href="/ledtest" style="color:#ff6600">LED Test Page</a></p></div>
+<div class="s"><h3>Status</h3><p>Time: <span id="time">{time_str}</span></p><p>Mode: <span id="ms">{display_mode}</span></p><p>Brightness: <span id="bs">{brightness}%</span></p><p>Direction: <span id="dir">L->R</span></p><p><a href="/debug" style="color:#00ff19">Debug</a> | <a href="/ledtest" style="color:#ff6600">LED Test Page</a></p></div>
+<div class="s"><h3>Hardware Debug</h3>
+<div class="debug">Dimmer: <span id="dr">0</span> raw (<span id="dp">0%</span>)</div>
+<div class="debug">Buttons: 
+<span class="btn" id="btn1">1</span>
+<span class="btn" id="btn2">2</span>
+<span class="btn" id="btn3">3</span>
+<span class="btn" id="btn4">4</span>
+</div>
+</div>
 <div class="c">
 <button onclick="s('mode/binary')">Binary</button>
 <button onclick="s('mode/rainbow')">Rainbow</button>
-<button onclick="s('mode/led_test')" style="background:#ff6600;border-color:#ff6600">LED Test</button>
 <button onclick="s('sync')">Sync Time</button>
 <button onclick="s('clear')">Clear</button>
 <button onclick="s('stop')" style="background:#c00;border-color:#c00">Stop</button>
+</div>
+<div class="c">
+<button onclick="s('binary_direction')" id="dir-btn" style="background:#06c;border-color:#06c">Binary: L->R</button>
 </div>
 <div class="c">
 <button onclick="s('play')" style="background:#f60;border-color:#f60">Test Sound</button>
@@ -567,48 +654,23 @@ setInterval(u,2000);window.onload=u;
 <div style="margin:10px 0">
 <label>Brightness: <input type="range" min="10" max="100" value="{brightness}" onchange="s('brightness/'+this.value)"></label>
 </div>
-<div id="lc" class="hide">
-<div class="s"><h3 style="color:#ff6600">LED Test Mode</h3>
-<div class="grid">
-<button class="led" id="l0" onclick="tl(0)">0</button>
-<button class="led" id="l1" onclick="tl(1)">1</button>
-<button class="led" id="l2" onclick="tl(2)">2</button>
-<button class="led" id="l3" onclick="tl(3)">3</button>
-<button class="led" id="l4" onclick="tl(4)">4</button>
-<button class="led" id="l5" onclick="tl(5)">5</button>
-<button class="led" id="l6" onclick="tl(6)">6</button>
-<button class="led" id="l7" onclick="tl(7)">7</button>
-<button class="led" id="l8" onclick="tl(8)">8</button>
-<button class="led" id="l9" onclick="tl(9)">9</button>
-</div>
-<p>RGB: <input type="number" id="r" min="0" max="255" value="255" style="width:50px"> <input type="number" id="g" min="0" max="255" value="20" style="width:50px"> <input type="number" id="b" min="0" max="255" value="147" style="width:50px"></p>
-<div>
-<div class="cp" style="background:rgb(255,20,147)" onclick="sp(255,20,147)"></div>
-<div class="cp" style="background:rgb(255,0,0)" onclick="sp(255,0,0)"></div>
-<div class="cp" style="background:rgb(0,255,0)" onclick="sp(0,255,0)"></div>
-<div class="cp" style="background:rgb(0,0,255)" onclick="sp(0,0,255)"></div>
-<div class="cp" style="background:rgb(255,255,255)" onclick="sp(255,255,255)"></div>
-</div>
-<div class="c">
-<button onclick="sa(255,20,147)">All Pink</button>
-<button onclick="sa(255,255,255)">All White</button>
-<button onclick="sa(0,0,0)">All Off</button>
-</div>
-<p><label>LED Brightness: <input type="range" min="1" max="100" value="50" onchange="s('led_brightness/'+this.value)"></label></p>
-</div>
-</div>
 </body></html>"""
     return html
 
 def handle_simple_request(client_socket):
     """Handle simple web requests"""
-    global display_mode, brightness, TIMEZONE_OFFSET, led_test_mode, led_states, led_test_brightness
+    global display_mode, brightness, TIMEZONE_OFFSET, binary_direction
     
     try:
         request = client_socket.recv(1024).decode()
         print(f"Request: {request.split()[0:2] if request else 'Empty'}")
         
-        if 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/play', '/chime', '/led/', '/led_brightness', '/test_led']):
+        if 'GET /ledtest' in request:
+            # LED test page
+            response_body = led_test_webpage()
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
+            
+        elif 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/play', '/chime', '/led/', '/led_brightness', '/test_led', '/binary_direction']):
             # Main page
             response_body = webpage()
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
@@ -618,24 +680,33 @@ def handle_simple_request(client_socket):
             try:
                 current_time = get_current_time()
                 time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
-                response_body = f'{{"time": "{time_str}", "mode": "{display_mode}", "brightness": {brightness}}}'
+                
+                # Get button states and dimmer value
+                check_all_buttons()  # Update button states
+                buttons = get_button_states()
+                read_dimmer_brightness()  # Update dimmer reading
+                
+                response_body = f'{{"time": "{time_str}", "mode": "{display_mode}", "brightness": {brightness}, "direction": "{binary_direction}", "dimmer_raw": {dimmer.read_u16()}, "dimmer_percent": {max_brightness}, "buttons": {buttons}}}'
                 response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
             except Exception as e:
                 print(f"Status endpoint error: {e}")
-                response_body = f'{{"time": "ERROR", "mode": "{display_mode}", "brightness": {brightness}}}'
+                response_body = f'{{"time": "ERROR", "mode": "{display_mode}", "brightness": {brightness}, "dimmer_raw": 0, "dimmer_percent": 0, "buttons": {{}}}}'
                 response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
             
         elif 'GET /mode/' in request:
             # Change display mode
             if '/mode/binary' in request:
                 display_mode = 'binary'
-                led_test_mode = False
+                if LED_TEST_AVAILABLE:
+                    led_test.set_mode_state(False)
             elif '/mode/rainbow' in request:
                 display_mode = 'rainbow'
-                led_test_mode = False
+                if LED_TEST_AVAILABLE:
+                    led_test.set_mode_state(False)
             elif '/mode/led_test' in request:
                 display_mode = 'led_test'
-                led_test_mode = True
+                if LED_TEST_AVAILABLE:
+                    led_test.set_mode_state(True)
             response_body = f"Mode changed to {display_mode}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
@@ -650,6 +721,13 @@ def handle_simple_request(client_socket):
             except:
                 pass
             response_body = f"Brightness set to {brightness}%"
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /binary_direction' in request:
+            # Toggle binary direction
+            binary_direction = "R2L" if binary_direction == "L2R" else "L2R"
+            direction_text = "Left->Right" if binary_direction == "L2R" else "Right->Left"
+            response_body = f"Binary direction set to {direction_text}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
         elif 'GET /timezone/' in request:
@@ -705,73 +783,15 @@ def handle_simple_request(client_socket):
                 response_body = "Chime playback failed - DFPlayer not available"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
-        elif 'GET /led/' in request:
-            # Control individual LED: /led/INDEX/R/G/B
-            try:
-                print(f"LED request received: {request.split()[1] if request.split() else 'No URL'}")
-                parts = request.split('/')
-                if len(parts) >= 6:
-                    led_index = int(parts[2])
-                    r = max(0, min(255, int(parts[3])))
-                    g = max(0, min(255, int(parts[4])))
-                    b_part = parts[5].split()[0] if parts[5].split() else parts[5]
-                    b = max(0, min(255, int(b_part)))
-                    
-                    print(f"Setting LED {led_index} to RGB({r},{g},{b})")
-                    
-                    if 0 <= led_index < NUM_PIXELS:
-                        led_states[led_index] = (r, g, b)
-                        # Always update display immediately, regardless of mode
-                        try:
-                            clock.display_led_test()
-                            print(f"LED {led_index} updated successfully")
-                        except Exception as display_error:
-                            print(f"Display update error: {display_error}")
-                        response_body = f"OK"  # Keep response short
-                    else:
-                        response_body = f"Invalid LED index: {led_index} (max: {NUM_PIXELS-1})"
-                        print(response_body)
-                else:
-                    response_body = "Invalid format. Use: /led/INDEX/R/G/B"
-                    print(f"Invalid LED command format: {parts}")
-            except Exception as e:
-                response_body = f"Error: {e}"
-                print(f"LED command error: {e}")
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{response_body}"
-            
-        elif 'GET /led_brightness/' in request:
-            # Change LED test brightness
-            try:
-                print(f"LED brightness request: {request.split()[1] if request.split() else 'No URL'}")
-                parts = request.split('/')
-                for i, part in enumerate(parts):
-                    if part == 'led_brightness' and i + 1 < len(parts):
-                        brightness_value = int(parts[i + 1].split()[0])
-                        led_test_brightness = max(1, min(100, brightness_value))
-                        print(f"Setting LED brightness to {led_test_brightness}%")
-                        try:
-                            clock.display_led_test()  # Always update display
-                            print("LED brightness updated successfully")
-                        except Exception as display_error:
-                            print(f"Display update error: {display_error}")
-                        break
-            except Exception as e:
-                print(f"LED brightness error: {e}")
-            response_body = f"OK"  # Keep response short
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{response_body}"
-            
-        elif 'GET /test_led' in request:
-            # Simple LED test endpoint
-            try:
-                print("Testing LED 0 with pink color...")
-                led_states[0] = (255, 20, 147)  # Pink
-                clock.display_led_test()
-                response_body = "LED 0 set to pink - check your strip!"
-                print("LED test completed")
-            except Exception as e:
-                response_body = f"LED test failed: {e}"
-                print(f"LED test error: {e}")
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{response_body}"
+        # Try to handle LED test requests with the module first
+        elif LED_TEST_AVAILABLE and led_test_controller and any(x in request for x in ['/led/', '/led_brightness', '/test_led']):
+            handled, response_body, content_type = led_test.handle_led_test_request(request, led_test_controller)
+            if handled:
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{response_body}"
+            else:
+                # Fallback for LED requests when module doesn't handle them
+                response_body = "LED test module error"
+                response = f"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
         elif 'GET /debug' in request:
             # Debug config values
@@ -915,8 +935,8 @@ def main():
                 elif display_mode == "led_test":
                     clock.display_led_test()
                     
-                # Check physical button 4
-                check_button_4()
+                # Check all physical buttons
+                check_all_buttons()
                     
                 # Heartbeat
                 if time.ticks_ms() % 2000 < 100:

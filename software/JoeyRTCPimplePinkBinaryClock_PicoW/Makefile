@@ -10,8 +10,8 @@ DEVICE_PORT := $(shell ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/tt
 BAUD_RATE := 115200
 
 # Files to upload to Pico W
-UPLOAD_FILES := main.py config.py
-TEST_FILES := test_leds.py test_web.py test_binary_time.py
+UPLOAD_FILES := main.py config.py led_test.py
+TEST_FILES := test_leds.py test_web.py
 
 # MicroPython firmware
 FIRMWARE_URL := https://micropython.org/resources/firmware/RPI_PICO_W-20250415-v1.25.0.uf2
