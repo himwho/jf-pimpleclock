@@ -78,11 +78,10 @@ last_button_state = 1
 button_pressed = False
 
 # DFPlayer setup
-dfplayer = None
 if DFPLAYER_AVAILABLE:
     try:
         # DFPlayer connected to pins 1 (TX) and 2 (RX)
-        dfplayer = DFPlayer(uart_id=0, tx_pin_id=1, rx_pin_id=2)
+        dfplayer = DFPlayer(uart_id=0, tx_pin_id=0, rx_pin_id=1)
         time.sleep(0.2)  # Wait for DFPlayer to initialize
         dfplayer.volume(25)  # Set volume (0-30)
         print("DFPlayer initialized successfully")
@@ -101,7 +100,7 @@ web_server_running = False
 clock_running = False
 detected_timezone_name = "Not detected"
 detected_timezone_offset = "Not detected"
-binary_direction = "L2R"  # "L2R" for left-to-right, "R2L" for right-to-left
+binary_direction = "R2L"  # "L2R" for left-to-right, "R2L" for right-to-left
 
 # LED test controller (will be initialized after hardware setup)
 led_test_controller = None
@@ -126,7 +125,7 @@ def play_test_sound():
     """Play a test sound from folder 01, file 001"""
     if dfplayer and DFPLAYER_AVAILABLE:
         try:
-            dfplayer.play(1, 1)  # Play file ./01/001.mp3
+            dfplayer.play(1,1)
             print("Playing test sound: 01/001.mp3")
             return True
         except Exception as e:
@@ -140,8 +139,8 @@ def play_chime():
     """Play a time chime sound (different file)"""
     if dfplayer and DFPLAYER_AVAILABLE:
         try:
-            dfplayer.play(1, 2)  # Play file ./01/002.mp3
-            print("Playing chime: 01/002.mp3")
+            dfplayer.play(3,1)
+            print("Playing chime: 01/001.mp3")
             return True
         except Exception as e:
             print(f"Error playing chime: {e}")
