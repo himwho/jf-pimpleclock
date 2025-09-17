@@ -151,11 +151,15 @@ def play_chime():
         return False
 
 def check_all_buttons():
-    """Check all buttons and update their states"""
+    """Check all buttons and update their states - optimized for frequent calls"""
     global button_states
     
-    for btn_num, btn_data in button_states.items():
-        current_state = btn_data['pin'].value()
+    # Quick read of all button states first
+    states = [btn_data['pin'].value() for btn_data in button_states.values()]
+    
+    # Process state changes
+    for i, (btn_num, btn_data) in enumerate(button_states.items()):
+        current_state = states[i]
         
         # Detect button press (falling edge - button is active low with pull-up)
         if btn_data['last_state'] == 1 and current_state == 0 and not btn_data['pressed']:
@@ -571,10 +575,10 @@ input,select{{background:#000;color:#00ff19;border:1px solid #00ff19;padding:3px
 .cp{{width:30px;height:30px;border:1px solid #00ff19;margin:3px;cursor:pointer;display:inline-block}}
 </style>
 <script>
-function u(){{fetch('/status').then(r=>r.json()).then(d=>{{try{{document.getElementById('time').textContent=d.time}}catch(e){{}}}}).catch(e=>{{}})}}
-function s(c){{fetch('/'+c).then(()=>u()).catch(e=>console.log(e))}}
+function u(){{fetch('/status',{{method:'GET',cache:'no-cache'}}).then(r=>{{if(r.ok)return r.json();throw new Error('Network error')}}).then(d=>{{try{{const t=document.getElementById('time');if(t)t.textContent=d.time}}catch(e){{}}}}).catch(e=>{{}})}}
+function s(c){{fetch('/'+c,{{method:'GET',cache:'no-cache'}}).then(r=>{{if(r.ok){{setTimeout(u,100)}}else{{u()}}}}).catch(e=>{{console.log(e);u()}});}}
 {led_test.get_led_test_javascript() if LED_TEST_AVAILABLE else ""}
-setInterval(u,1000);window.onload=u;
+setInterval(u,250);window.onload=u;
 </script>
 </head>
 <body>
@@ -616,18 +620,20 @@ input,select{{background:#000;color:#00ff19;border:1px solid #00ff19;padding:3px
 .btn{{display:inline-block;width:40px;height:40px;border:2px solid #00ff19;background:#000;color:#00ff19;margin:3px;text-align:center;line-height:36px;font-size:12px}}
 .btn.pressed{{background:#ff1493;color:#000;border-color:#ff1493}}
 .debug{{font-size:12px;margin:5px 0}}
+.status-indicator{{display:inline-block;width:8px;height:8px;border-radius:50%;background:#00ff19;margin-left:5px;opacity:0.3}}
+.status-indicator.active{{opacity:1;animation:pulse 0.5s ease-in-out}}
 </style>
 <script>
-function u(){{fetch('/status').then(r=>r.json()).then(d=>{{try{{document.getElementById('time').textContent=d.time;document.getElementById('ms').textContent=d.mode;document.getElementById('bs').textContent=d.brightness+'%';if(d.direction){{document.getElementById('dir').textContent=d.direction==='L2R'?'L->R':'R->L';const btn=document.getElementById('dir-btn');if(btn){{btn.textContent='Binary: '+(d.direction==='L2R'?'L->R':'R->L')}}}}if(d.dimmer_raw!==undefined){{document.getElementById('dr').textContent=d.dimmer_raw;document.getElementById('dp').textContent=d.dimmer_percent+'%'}}if(d.buttons){{for(let i=1;i<=4;i++){{const btn=document.getElementById('btn'+i);if(btn){{btn.className=d.buttons[i]?'btn pressed':'btn'}}}}}}}}catch(e){{}}}}).catch(e=>{{}})}}
-function s(c){{fetch('/'+c).then(()=>u()).catch(e=>console.log(e))}}
+function u(){{const led=document.getElementById('status-led');if(led)led.className='status-indicator active';fetch('/status',{{method:'GET',cache:'no-cache'}}).then(r=>{{if(r.ok)return r.json();throw new Error('Network error')}}).then(d=>{{try{{const t=document.getElementById('time');if(t)t.textContent=d.time;const st=document.getElementById('status-time');if(st)st.textContent=d.time;const m=document.getElementById('ms');if(m)m.textContent=d.mode;const b=document.getElementById('bs');if(b)b.textContent=d.brightness+'%';if(d.direction){{const dir=document.getElementById('dir');if(dir)dir.textContent=d.direction==='L2R'?'L->R':'R->L';const btn=document.getElementById('dir-btn');if(btn)btn.textContent='Binary: '+(d.direction==='L2R'?'L->R':'R->L')}}if(d.dimmer_raw!==undefined){{const dr=document.getElementById('dr');if(dr)dr.textContent=d.dimmer_raw;const dp=document.getElementById('dp');if(dp)dp.textContent=d.dimmer_percent+'%'}}if(d.buttons){{for(let i=1;i<=4;i++){{const btn=document.getElementById('btn'+i);if(btn){{const pressed=d.buttons[i.toString()];btn.className=pressed?'btn pressed':'btn';btn.title=pressed?'Pressed':'Released'}}}}}}if(led)setTimeout(()=>led.className='status-indicator',200)}}catch(e){{if(led)led.className='status-indicator'}}}}).catch(e=>{{if(led)led.className='status-indicator'}})}}
+function s(c){{fetch('/'+c,{{method:'GET',cache:'no-cache'}}).then(r=>{{if(r.ok){{setTimeout(u,50)}}else{{u()}}}}).catch(e=>{{u()}});}}
 {led_test.get_led_test_javascript() if LED_TEST_AVAILABLE else ""}
-setInterval(u,1000);window.onload=u;
+setInterval(u,250);window.onload=u;
 </script>
 </head>
 <body>
 <div class="h"><h1>Pimple Binary Clock</h1><p>Control Panel</p></div>
 <div class="t" id="time">{time_str}</div>
-<div class="s"><h3>Status</h3><p>Time: <span id="time">{time_str}</span></p><p>Mode: <span id="ms">{display_mode}</span></p><p>Brightness: <span id="bs">{brightness}%</span></p><p>Direction: <span id="dir">L->R</span></p><p><a href="/debug" style="color:#00ff19">Debug</a> | <a href="/ledtest" style="color:#ff6600">LED Test Page</a></p></div>
+<div class="s"><h3>Status<span class="status-indicator" id="status-led"></span></h3><p>Time: <span id="status-time">{time_str}</span></p><p>Mode: <span id="ms">{display_mode}</span></p><p>Brightness: <span id="bs">{brightness}%</span></p><p>Direction: <span id="dir">L->R</span></p><p><a href="/debug" style="color:#00ff19">Debug</a> | <a href="/diag" style="color:#ff6600">Diagnostic</a> | <a href="/json_test" style="color:#ffff00">JSON Test</a> | <a href="/ledtest" style="color:#ff6600">LED Test Page</a></p></div>
 <div class="s"><h3>Hardware Debug</h3>
 <div class="debug">Dimmer: <span id="dr">0</span> raw (<span id="dp">0%</span>)</div>
 <div class="debug">Buttons: 
@@ -670,27 +676,38 @@ def handle_simple_request(client_socket):
             response_body = led_test_webpage()
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
             
-        elif 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/play', '/chime', '/led/', '/led_brightness', '/test_led', '/binary_direction']):
+        elif 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/diag', '/json_test', '/play', '/chime', '/led/', '/led_brightness', '/test_led', '/binary_direction']):
             # Main page
             response_body = webpage()
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
             
         elif 'GET /status' in request:
-            # Status endpoint for AJAX updates - keep it simple and fast
+            # Status endpoint for AJAX updates - optimized for frequent polling
             try:
+                # Get time efficiently
                 current_time = get_current_time()
                 time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
                 
-                # Get button states and dimmer value
+                # Update hardware states efficiently
                 check_all_buttons()  # Update button states
                 buttons = get_button_states()
-                read_dimmer_brightness()  # Update dimmer reading
                 
-                response_body = f'{{"time": "{time_str}", "mode": "{display_mode}", "brightness": {brightness}, "direction": "{binary_direction}", "dimmer_raw": {dimmer.read_u16()}, "dimmer_percent": {max_brightness}, "buttons": {buttons}}}'
-                response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
+                # Read dimmer directly without function call overhead
+                dimmer_raw = dimmer.read_u16()
+                dimmer_percent = int((dimmer_raw / 65535) * 90 + 10)  # Scale to 10-100%
+                
+                # Debug output (remove this after testing)
+                print(f"Status: {time_str}, dimmer: {dimmer_raw}, buttons: {buttons}")
+                
+                # Build compact JSON response - fix buttons JSON formatting
+                # Convert to string keys for valid JSON
+                buttons_str = {str(k): v for k, v in buttons.items()}
+                buttons_json = str(buttons_str).replace("'", '"').replace('True', 'true').replace('False', 'false')
+                response_body = f'{{"time":"{time_str}","mode":"{display_mode}","brightness":{brightness},"direction":"{binary_direction}","dimmer_raw":{dimmer_raw},"dimmer_percent":{dimmer_percent},"buttons":{buttons_json}}}'
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{response_body}"
             except Exception as e:
                 print(f"Status endpoint error: {e}")
-                response_body = f'{{"time": "ERROR", "mode": "{display_mode}", "brightness": {brightness}, "dimmer_raw": 0, "dimmer_percent": 0, "buttons": {{}}}}'
+                response_body = f'{{"time":"ERROR","mode":"{display_mode}","brightness":{brightness},"dimmer_raw":0,"dimmer_percent":0,"buttons":{{}}}}'
                 response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
             
         elif 'GET /mode/' in request:
@@ -792,6 +809,37 @@ def handle_simple_request(client_socket):
                 # Fallback for LED requests when module doesn't handle them
                 response_body = "LED test module error"
                 response = f"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /json_test' in request:
+            # Test JSON formatting
+            try:
+                buttons = get_button_states()
+                buttons_str = {str(k): v for k, v in buttons.items()}
+                buttons_json = str(buttons_str).replace("'", '"').replace('True', 'true').replace('False', 'false')
+                test_json = f'{{"test": "json", "buttons": {buttons_json}}}'
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{test_json}"
+            except Exception as e:
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nJSON test error: {e}"
+            
+        elif 'GET /diag' in request:
+            # Quick diagnostic endpoint
+            try:
+                current_time = get_current_time()
+                time_str = f"{current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
+                buttons = get_button_states()
+                dimmer_raw = dimmer.read_u16()
+                
+                diag_info = f"""Diagnostic Info:
+Time: {time_str}
+RTC datetime: {rtc.datetime()}
+Buttons: {buttons}
+Dimmer raw: {dimmer_raw}
+Clock running: {clock_running}
+Web server running: {web_server_running}
+Display mode: {display_mode}"""
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{diag_info}"
+            except Exception as e:
+                response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nDiagnostic error: {e}"
             
         elif 'GET /debug' in request:
             # Debug config values
