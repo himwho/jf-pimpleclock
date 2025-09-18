@@ -144,6 +144,7 @@ upload: ## Upload Python files to Pico W (auto-detects device or uses DEVICE_POR
 		fi; \
 	done; \
 	echo "$(GREEN)🎉 All files uploaded!$(NC)"
+	@$(MAKE) reset
 
 install-deps: ## Install MicroPython package dependencies via mpremote and mip
 	@echo "$(BLUE)📦 Installing MicroPython package dependencies...$(NC)"
@@ -331,6 +332,7 @@ upload-tests: ## Upload test files to Pico W
 		echo "$(YELLOW)Try: make reset && make upload-tests$(NC)"; \
 		exit 1; \
 	fi
+	@$(MAKE) reset
 
 test: ## Run basic connectivity test
 	@echo "$(BLUE)🧪 Testing Pico W connectivity...$(NC)"

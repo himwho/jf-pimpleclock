@@ -339,7 +339,7 @@ def connect_wifi():
         return None
 
 def auto_detect_timezone():
-    """Auto-detect timezone based on IP location with DST support"""
+    """Auto-detect timezone based on IP location with current UTC offset including DST"""
     global TIMEZONE_OFFSET, detected_timezone_name, detected_timezone_offset
     
     if not TIMEZONE_API_AVAILABLE or not wifi_connected:
@@ -347,10 +347,10 @@ def auto_detect_timezone():
         return False
     
     try:
-        print("Auto-detecting timezone...")
+        print("Auto-detecting timezone via worldtimeapi.org...")
         
         # Use worldtimeapi.org for automatic timezone detection
-        # This service detects timezone based on IP and handles DST automatically
+        # This service provides current UTC offset including DST automatically
         response = urequests.get("http://worldtimeapi.org/api/ip", timeout=10)
         
         if response.status_code == 200:
@@ -366,6 +366,7 @@ def auto_detect_timezone():
             detected_timezone_offset = f"{utc_offset} (DST: {'Yes' if dst_active else 'No'})"
             
             # Parse UTC offset (format: +05:30 or -08:00)
+            # This gives us the CURRENT offset including DST adjustments
             sign = 1 if utc_offset[0] == '+' else -1
             hours = int(utc_offset[1:3])
             minutes = int(utc_offset[4:6])
@@ -373,18 +374,18 @@ def auto_detect_timezone():
             # Convert to hours (including minutes as decimal)
             detected_offset = sign * (hours + minutes / 60.0)
             
-            # Update global timezone
-            TIMEZONE_OFFSET = int(detected_offset)  # Round to nearest hour for simplicity
+            # Update global timezone (round to nearest hour for simplicity)
+            TIMEZONE_OFFSET = int(detected_offset)
             
             print(f"Timezone detected: {timezone_name}")
-            print(f"   UTC offset: {utc_offset} (DST: {'Yes' if dst_active else 'No'})")
+            print(f"   Current UTC offset: {utc_offset} (includes DST: {'Yes' if dst_active else 'No'})")
             print(f"   Set to: UTC{TIMEZONE_OFFSET:+d}")
             
             response.close()
             return True
             
         else:
-            print(f"Timezone API error: {response.status_code}")
+            print(f"WorldTimeAPI error: {response.status_code}")
             response.close()
             return False
             
