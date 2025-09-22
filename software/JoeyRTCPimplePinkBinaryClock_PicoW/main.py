@@ -100,7 +100,7 @@ web_server_running = False
 clock_running = False
 detected_timezone_name = "Not detected"
 detected_timezone_offset = "Not detected"
-binary_direction = "R2L"  # "L2R" for left-to-right, "R2L" for right-to-left
+binary_direction = "L2R"  # "L2R" for left-to-right, "R2L" for right-to-left
 
 # LED test controller (will be initialized after hardware setup)
 led_test_controller = None
@@ -164,8 +164,17 @@ def check_all_buttons():
         if btn_data['last_state'] == 1 and current_state == 0 and not btn_data['pressed']:
             btn_data['pressed'] = True
             print(f"Button {btn_num} pressed")
-            if btn_num == 4:  # Keep button 4 sound functionality
+            
+            # Handle button functions
+            if btn_num == 1:
+                adjust_time_hours()
+            elif btn_num == 2:
+                adjust_time_minutes()
+            elif btn_num == 3:
+                sync_time_with_detection()
+            elif btn_num == 4:  # Keep button 4 sound functionality
                 play_test_sound()
+                
         elif current_state == 1:
             btn_data['pressed'] = False
         
@@ -179,6 +188,59 @@ def check_button_4():
 def get_button_states():
     """Get current button states for web interface"""
     return {btn_num: not btn_data['pin'].value() for btn_num, btn_data in button_states.items()}
+
+def adjust_time_hours():
+    """Increment the current time by 1 hour (Button 1 function)"""
+    try:
+        # Get current RTC time
+        dt = rtc.datetime()
+        year, month, day, weekday, hour, minute, second, subsecond = dt
+        
+        # Increment hour (wrap around at 24)
+        hour = (hour + 1) % 24
+        
+        # Update RTC with new time
+        rtc.datetime((year, month, day, weekday, hour, minute, second, subsecond))
+        
+        print(f"Time adjusted: +1 hour -> {hour:02d}:{minute:02d}:{second:02d}")
+        
+        # Optional: Play a confirmation sound
+        if dfplayer and DFPLAYER_AVAILABLE:
+            try:
+                dfplayer.play(2, 1)  # Different sound for hour adjustment
+            except:
+                pass
+                
+    except Exception as e:
+        print(f"Error adjusting hours: {e}")
+
+def adjust_time_minutes():
+    """Increment the current time by 1 minute (Button 2 function)"""
+    try:
+        # Get current RTC time
+        dt = rtc.datetime()
+        year, month, day, weekday, hour, minute, second, subsecond = dt
+        
+        # Increment minute (wrap around at 60, carry to hour)
+        minute += 1
+        if minute >= 60:
+            minute = 0
+            hour = (hour + 1) % 24
+        
+        # Update RTC with new time
+        rtc.datetime((year, month, day, weekday, hour, minute, second, subsecond))
+        
+        print(f"Time adjusted: +1 minute -> {hour:02d}:{minute:02d}:{second:02d}")
+        
+        # Optional: Play a confirmation sound
+        if dfplayer and DFPLAYER_AVAILABLE:
+            try:
+                dfplayer.play(2, 2)  # Different sound for minute adjustment
+            except:
+                pass
+                
+    except Exception as e:
+        print(f"Error adjusting minutes: {e}")
 
 class BinaryClock:
     def __init__(self):
@@ -398,7 +460,7 @@ def auto_detect_timezone():
         return False
 
 def sync_time():
-    """Synchronize time with NTP server"""
+    """Synchronize time with NTP server using current TIMEZONE_OFFSET"""
     global current_time
     
     if not NTP_AVAILABLE:
@@ -411,7 +473,7 @@ def sync_time():
     
     if wifi_connected:
         try:
-            print("Syncing time with NTP...")
+            print(f"Syncing time with NTP (UTC{TIMEZONE_OFFSET:+d})...")
             ntptime.settime()
             
             # Adjust for timezone
@@ -426,12 +488,63 @@ def sync_time():
                 current_time[5],  # second
                 0                 # subsecond
             ))
-            print(f"Time synced: {current_time[3]:02d}:{current_time[4]:02d}:{current_time[5]:02d}")
+            print(f"Time synced: {current_time[3]:02d}:{current_time[4]:02d}:{current_time[5]:02d} (UTC{TIMEZONE_OFFSET:+d})")
             return True
         except Exception as e:
             print(f"NTP sync failed: {e}")
             return False
     return False
+
+def sync_time_with_detection():
+    """Button 3 function: Auto-detect timezone and sync time, with config fallback"""
+    global TIMEZONE_OFFSET
+    from config import TIMEZONE_OFFSET as CONFIG_DEFAULT_TIMEZONE
+    
+    print("Button 3: Sync time with timezone detection...")
+    
+    # Store original timezone in case we need to restore it
+    original_timezone = TIMEZONE_OFFSET
+    
+    # Try to auto-detect timezone first
+    if wifi_connected and auto_detect_timezone():
+        print(f"✅ Timezone auto-detected: UTC{TIMEZONE_OFFSET:+d}")
+        
+        # Sync time with detected timezone
+        if sync_time():
+            print("✅ Time synchronized with detected timezone")
+            
+            # Optional: Play success sound
+            if dfplayer and DFPLAYER_AVAILABLE:
+                try:
+                    dfplayer.play(3, 1)  # Success sound
+                except:
+                    pass
+            return True
+        else:
+            print("❌ Time sync failed with detected timezone")
+    else:
+        print("❌ Timezone auto-detection failed")
+    
+    # Fallback to config default timezone
+    print(f"🔄 Falling back to config default timezone: UTC{CONFIG_DEFAULT_TIMEZONE:+d}")
+    TIMEZONE_OFFSET = CONFIG_DEFAULT_TIMEZONE
+    
+    # Sync time with config default
+    if sync_time():
+        print("✅ Time synchronized with config default timezone")
+        
+        # Optional: Play fallback sound
+        if dfplayer and DFPLAYER_AVAILABLE:
+            try:
+                dfplayer.play(3, 2)  # Fallback sound
+            except:
+                pass
+        return True
+    else:
+        print("❌ Time sync failed with config default")
+        # Restore original timezone if everything failed
+        TIMEZONE_OFFSET = original_timezone
+        return False
 
 def get_current_time():
     """Get current time from RTC"""
@@ -637,10 +750,13 @@ setInterval(u,250);window.onload=u;
 <div class="s"><h3>Hardware Debug</h3>
 <div class="debug">Dimmer: <span id="dr">0</span> raw (<span id="dp">0%</span>)</div>
 <div class="debug">Buttons: 
-<span class="btn" id="btn1">1</span>
-<span class="btn" id="btn2">2</span>
-<span class="btn" id="btn3">3</span>
-<span class="btn" id="btn4">4</span>
+<span class="btn" id="btn1" title="Hours +1">1</span>
+<span class="btn" id="btn2" title="Minutes +1">2</span>
+<span class="btn" id="btn3" title="Sync Time">3</span>
+<span class="btn" id="btn4" title="Test Sound">4</span>
+</div>
+<div class="debug" style="font-size:10px;margin-top:5px;">
+Button 1: +1 Hour | Button 2: +1 Minute | Button 3: Sync Time | Button 4: Test Sound
 </div>
 </div>
 <div class="c">
@@ -656,6 +772,10 @@ setInterval(u,250);window.onload=u;
 <div class="c">
 <button onclick="s('play')" style="background:#f60;border-color:#f60">Test Sound</button>
 <button onclick="s('chime')" style="background:#90c;border-color:#90c">Chime</button>
+</div>
+<div class="c">
+<button onclick="s('adjust_hours')" style="background:#0a5;border-color:#0a5">+1 Hour</button>
+<button onclick="s('adjust_minutes')" style="background:#05a;border-color:#05a">+1 Minute</button>
 </div>
 <div style="margin:10px 0">
 <label>Brightness: <input type="range" min="10" max="100" value="{brightness}" onchange="s('brightness/'+this.value)"></label>
@@ -676,7 +796,7 @@ def handle_simple_request(client_socket):
             response_body = led_test_webpage()
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
             
-        elif 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/diag', '/json_test', '/play', '/chime', '/led/', '/led_brightness', '/test_led', '/binary_direction']):
+        elif 'GET /' in request and not any(x in request for x in ['/mode/', '/brightness/', '/sync', '/clear', '/status', '/timezone', '/debug', '/diag', '/json_test', '/play', '/chime', '/led/', '/led_brightness', '/test_led', '/binary_direction', '/adjust_hours', '/adjust_minutes']):
             # Main page
             response_body = webpage()
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
@@ -771,9 +891,9 @@ def handle_simple_request(client_socket):
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
         elif 'GET /sync' in request:
-            # Sync time
-            if sync_time():
-                response_body = "Time synchronized"
+            # Sync time with timezone detection (same as Button 3)
+            if sync_time_with_detection():
+                response_body = "Time synchronized with timezone detection"
             else:
                 response_body = "Time sync failed"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
@@ -798,6 +918,20 @@ def handle_simple_request(client_socket):
                 response_body = "Playing chime"
             else:
                 response_body = "Chime playback failed - DFPlayer not available"
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /adjust_hours' in request:
+            # Adjust time by +1 hour
+            adjust_time_hours()
+            current_time = get_current_time()
+            response_body = f"Time adjusted: +1 hour -> {current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /adjust_minutes' in request:
+            # Adjust time by +1 minute
+            adjust_time_minutes()
+            current_time = get_current_time()
+            response_body = f"Time adjusted: +1 minute -> {current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
         # Try to handle LED test requests with the module first
