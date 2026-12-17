@@ -56,7 +56,24 @@ TIMEZONE_OFFSET = TIMEZONE_OFFSET
 np = neopixel.NeoPixel(Pin(NEOPIXEL_PIN), NUM_PIXELS)
 rtc = RTC()
 onboard_led = Pin("LED", Pin.OUT)
-dimmer = ADC(DIMMER_PIN)
+# Brightness trimmer: must be an ADC-capable pin (GP26, GP27 or GP28). Set DIMMER_PIN = None to disable.
+dimmer = ADC(Pin(DIMMER_PIN)) if DIMMER_PIN in (26, 27, 28) else None
+
+# DS3231 battery-backed RTC (U4 on the board): keeps time through power cuts without Wi-Fi
+ext_rtc = None
+try:
+    from machine import I2C
+    import ds3231
+    _i2c = I2C(0, sda=Pin(RTC_SDA_PIN if 'RTC_SDA_PIN' in globals() else 4),
+               scl=Pin(RTC_SCL_PIN if 'RTC_SCL_PIN' in globals() else 5), freq=100000)
+    _r = ds3231.DS3231(_i2c)
+    if _r.present():
+        ext_rtc = _r
+        print("DS3231 RTC found")
+    else:
+        print("DS3231 RTC not found - time will be lost on power cut until Wi-Fi sync")
+except Exception as e:
+    print(f"DS3231 RTC init failed: {e}")
 
 # LED test controller (will be initialized after functions are defined)
 led_test_controller = None
@@ -108,6 +125,9 @@ led_test_controller = None
 def read_dimmer_brightness():
     """Read dimmer pin and convert to max brightness percentage"""
     global max_brightness
+    if dimmer is None:
+        max_brightness = 100
+        return max_brightness
     try:
         # Read ADC value (0-65535) and convert to percentage (10-100%)
         adc_value = dimmer.read_u16()
@@ -120,6 +140,34 @@ def read_dimmer_brightness():
 def get_total_brightness():
     """Calculate total brightness: max_brightness * slider_brightness"""
     return int((max_brightness * brightness) / 100)
+
+def save_time_to_ext_rtc():
+    """Copy the Pico's internal clock into the DS3231"""
+    if ext_rtc is None:
+        return False
+    try:
+        y, mo, d, wd, h, mi, sec, _ = rtc.datetime()
+        ext_rtc.set_datetime(y, mo, d, wd, h, mi, sec)
+        return True
+    except Exception as e:
+        print(f"DS3231 write failed: {e}")
+        return False
+
+def load_time_from_ext_rtc():
+    """Set the Pico's internal clock from the DS3231 (used at boot)"""
+    if ext_rtc is None:
+        return False
+    try:
+        if ext_rtc.lost_power():
+            print("DS3231 time invalid (coin cell missing or flat)")
+            return False
+        y, mo, d, wd, h, mi, sec = ext_rtc.datetime()
+        rtc.datetime((y, mo, d, wd, h, mi, sec, 0))
+        print(f"Time loaded from DS3231: {h:02d}:{mi:02d}:{sec:02d}")
+        return True
+    except Exception as e:
+        print(f"DS3231 read failed: {e}")
+        return False
 
 def play_test_sound():
     """Play a test sound from folder 01, file 001"""
@@ -203,6 +251,7 @@ def adjust_time_hours():
         rtc.datetime((year, month, day, weekday, hour, minute, second, subsecond))
         
         print(f"Time adjusted: +1 hour -> {hour:02d}:{minute:02d}:{second:02d}")
+        save_time_to_ext_rtc()
         
         # Optional: Play a confirmation sound
         if dfplayer and DFPLAYER_AVAILABLE:
@@ -231,6 +280,7 @@ def adjust_time_minutes():
         rtc.datetime((year, month, day, weekday, hour, minute, second, subsecond))
         
         print(f"Time adjusted: +1 minute -> {hour:02d}:{minute:02d}:{second:02d}")
+        save_time_to_ext_rtc()
         
         # Optional: Play a confirmation sound
         if dfplayer and DFPLAYER_AVAILABLE:
@@ -464,7 +514,9 @@ def sync_time():
     global current_time
     
     if not NTP_AVAILABLE:
-        print("NTP not available - using default time")
+        print("NTP not available - using DS3231 or default time")
+        if load_time_from_ext_rtc():
+            return True
         # Set a reasonable default time if NTP is not available
         rtc.datetime((2025, 8, 2, 0, 12, 0, 0, 0))  # year, month, day, weekday, hour, minute, second, subsecond
         current_time = time.localtime(time.time() + TIMEZONE_OFFSET * 3600)
@@ -489,6 +541,7 @@ def sync_time():
                 0                 # subsecond
             ))
             print(f"Time synced: {current_time[3]:02d}:{current_time[4]:02d}:{current_time[5]:02d} (UTC{TIMEZONE_OFFSET:+d})")
+            save_time_to_ext_rtc()
             return True
         except Exception as e:
             print(f"NTP sync failed: {e}")
@@ -831,19 +884,30 @@ def handle_simple_request(client_socket):
                 response = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response_body}"
             
         elif 'GET /mode/' in request:
-            # Change display mode
+            # Change display mode - ensure proper state synchronization
             if '/mode/binary' in request:
                 display_mode = 'binary'
                 if LED_TEST_AVAILABLE:
                     led_test.set_mode_state(False)
+                print(f"✅ Mode switched to: {display_mode} (global)")
             elif '/mode/rainbow' in request:
                 display_mode = 'rainbow'
                 if LED_TEST_AVAILABLE:
                     led_test.set_mode_state(False)
+                print(f"✅ Mode switched to: {display_mode} (global)")
             elif '/mode/led_test' in request:
                 display_mode = 'led_test'
                 if LED_TEST_AVAILABLE:
                     led_test.set_mode_state(True)
+                print(f"✅ Mode switched to: {display_mode} (global)")
+            
+            # Force clear any LED test state when switching away from it
+            if display_mode != 'led_test' and LED_TEST_AVAILABLE:
+                try:
+                    led_test_controller.clear_all_leds()
+                except:
+                    pass
+                    
             response_body = f"Mode changed to {display_mode}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
@@ -934,8 +998,8 @@ def handle_simple_request(client_socket):
             response_body = f"Time adjusted: +1 minute -> {current_time[0]:02d}:{current_time[1]:02d}:{current_time[2]:02d}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
-        # Try to handle LED test requests with the module first
-        elif LED_TEST_AVAILABLE and led_test_controller and any(x in request for x in ['/led/', '/led_brightness', '/test_led']):
+        # Try to handle LED test requests with the module first (but NOT mode changes)
+        elif LED_TEST_AVAILABLE and led_test_controller and any(x in request for x in ['/led/', '/led_brightness', '/test_led']) and '/mode/' not in request:
             handled, response_body, content_type = led_test.handle_led_test_request(request, led_test_controller)
             if handled:
                 response = f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{response_body}"
@@ -1082,56 +1146,66 @@ def main():
     # Initialize display
     clock.clear_display()
     
+    # Start from the battery-backed DS3231 time (if fitted), then refine over Wi-Fi
+    load_time_from_ext_rtc()
+
     # Connect to WiFi
     ip = connect_wifi()
     if ip:
         # Auto-detect timezone first (before time sync)
         auto_detect_timezone()
-        
+
         # Then sync time with the correct timezone
         sync_time()
         print(f"Setup complete! Starting services...")
-        
+
         # Auto-start web server
         if start_web_server_safe():
             print(f"✅ Web server running at http://{ip}")
         else:
             print("❌ Web server failed to start")
-        
-        # Auto-start clock display (infinite loop)
-        print("🕐 Starting binary clock display...")
-        print("   View at: http://{ip}")
-        print("   Use web interface to control or stop")
-        
-        # Start infinite clock loop (can be stopped via web interface)
-        try:
-            global clock_running
-            clock_running = True
-            while clock_running:
-                current_time = get_current_time()
-                
-                if display_mode == "binary":
-                    clock.display_binary_time(current_time[0], current_time[1], current_time[2])
-                elif display_mode == "rainbow":
-                    clock.display_rainbow()
-                elif display_mode == "led_test":
-                    clock.display_led_test()
-                    
-                # Check all physical buttons
-                check_all_buttons()
-                    
-                # Heartbeat
-                if time.ticks_ms() % 2000 < 100:
-                    onboard_led.toggle()
-                    
-                time.sleep(1)
-        except KeyboardInterrupt:
-            print("\nClock stopped by user (Ctrl+C)")
-            stop_everything()
-            
     else:
-        print("WiFi failed - offline mode")
-    
+        print("WiFi failed - offline mode: running from DS3231/buttons time")
+
+    # Auto-start clock display (infinite loop) - runs with or without Wi-Fi
+    print("🕐 Starting binary clock display...")
+    last_ntp_sync = time.time()
+    try:
+        global clock_running
+        clock_running = True
+        last_mode_debug = None
+        while clock_running:
+            current_time = get_current_time()
+
+            # Debug mode changes (only print when mode actually changes)
+            if display_mode != last_mode_debug:
+                print(f"🎨 Display loop using mode: {display_mode}")
+                last_mode_debug = display_mode
+
+            if display_mode == "binary":
+                clock.display_binary_time(current_time[0], current_time[1], current_time[2])
+            elif display_mode == "rainbow":
+                clock.display_rainbow()
+            elif display_mode == "led_test":
+                clock.display_led_test()
+
+            # Check all physical buttons
+            check_all_buttons()
+
+            # Periodic NTP re-sync (UPDATE_INTERVAL seconds) when Wi-Fi is up
+            if ip and time.time() - last_ntp_sync > UPDATE_INTERVAL:
+                last_ntp_sync = time.time()
+                sync_time()
+
+            # Heartbeat
+            if time.ticks_ms() % 2000 < 100:
+                onboard_led.toggle()
+
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\nClock stopped by user (Ctrl+C)")
+        stop_everything()
+
     print("\nREPL is available for manual control if needed")
 
 # Don't auto-run if imported

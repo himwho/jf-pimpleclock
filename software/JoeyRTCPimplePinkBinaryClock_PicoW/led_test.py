@@ -148,12 +148,10 @@ def handle_led_test_request(request, led_controller):
     """
     global led_test_mode
     
-    if 'GET /mode/led_test' in request:
-        # Enable LED test mode
-        led_test_mode = True
-        return True, "Mode changed to led_test", "text/plain"
+    # NOTE: Mode switching is now handled exclusively by main.py to prevent conflicts
+    # Removed: if 'GET /mode/led_test' in request: ...
     
-    elif 'GET /led/' in request:
+    if 'GET /led/' in request:
         # Control individual LED: /led/INDEX/R/G/B
         try:
             parts = request.split('/')

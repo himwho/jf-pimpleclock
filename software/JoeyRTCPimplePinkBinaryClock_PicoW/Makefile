@@ -10,7 +10,7 @@ DEVICE_PORT := $(shell ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/tt
 BAUD_RATE := 115200
 
 # Files to upload to Pico W
-UPLOAD_FILES := main.py config.py led_test.py
+UPLOAD_FILES := main.py config.py led_test.py ds3231.py
 TEST_FILES := test_leds.py test_web.py
 
 # MicroPython firmware

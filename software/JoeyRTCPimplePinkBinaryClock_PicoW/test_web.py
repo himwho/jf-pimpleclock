@@ -7,8 +7,7 @@ import time
 from machine import Pin
 
 # Configuration
-WIFI_SSID = "YOUR_WIFI_NETWORK"
-WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"
+from config import WIFI_SSID, WIFI_PASSWORD  # credentials live in config.py only
 
 # Hardware
 onboard_led = Pin("LED", Pin.OUT)

@@ -27,3 +27,5 @@ fp-info-cache
 # Exported BOM files
 *.xml
 *.csv
+# Local Wi-Fi credentials
+software/JoeyRTCPimplePinkBinaryClock_PicoW/config.py
