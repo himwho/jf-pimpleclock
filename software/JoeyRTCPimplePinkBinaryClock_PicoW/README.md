@@ -9,7 +9,8 @@ A beautiful binary clock with NeoPixel display and web interface, now powered by
 ## ✨ Features
 
 - **🎨 Pimple Pink Theme**: Beautiful deep pink (#ff1493) LEDs with bright green (#00ff19) accents
-- **⏰ Binary Time Display**: Shows hours, minutes, and seconds in binary on a 5x5 NeoPixel grid
+- **⏰ Binary Time Display**: 12-hour time in binary on 10 NeoPixels (4 hour bits + 6 minute bits)
+- **🔋 Keeps time offline**: DS3231 battery-backed RTC (CR2032) restores the time after a power cut, even without Wi-Fi
 - **🌐 Web Interface**: Real-time web dashboard for control and monitoring
 - **📡 WiFi Connected**: Automatic NTP time synchronization
 - **🌈 Multiple Modes**: Binary time display and rainbow animation modes
@@ -22,8 +23,8 @@ A beautiful binary clock with NeoPixel display and web interface, now powered by
 
 ### Prerequisites
 
-- Raspberry Pi Pico W
-- 25 NeoPixel LEDs (WS2812B) arranged in 5x5 grid
+- JF-Clock board with a Raspberry Pi Pico WH plugged into its sockets (J16/J17)
+- 10 WS2812B-compatible LEDs (on-board 5 mm or wired to screw terminals J1-J10)
 - Python 3.7+ on your computer
 - USB cable for programming
 
@@ -56,22 +57,23 @@ A beautiful binary clock with NeoPixel display and web interface, now powered by
 
 ## 🔧 Hardware Setup
 
-### Wiring
+### Board pin map (JF-Clock board)
 
 ```
-Pico W Pin 16 (GPIO16) → NeoPixel Data In
-Pico W 3V3 (Pin 36)    → NeoPixel VCC
-Pico W GND (Pin 38)    → NeoPixel GND
+GP0 / GP1   → DFPlayer Mini RX / TX (UART0, via 1k)
+GP2         → NeoPixel data (level-shifted to 5 V)
+GP4 / GP5   → DS3231 RTC SDA / SCL (I2C0, 4.7k pull-ups)
+GP18-GP21   → Buttons SW1-SW4 (hour+, minute+, re-sync, sound)
+GP26        → Brightness trimmer VR1 (ADC0)
 ```
 
-### NeoPixel Grid Layout
+Program through the Pico WH's own micro-USB port. The board's micro-USB (J11) is power only.
+
+### LED order
 
 ```
-[0 ] [1 ] [2 ] [3 ] [4 ]   ← Hours (binary)
-[5 ] [6 ] [7 ] [8 ] [9 ]   ← Hours (binary)
-[10] [11] [12] [13] [14]   ← Minutes (binary)
-[15] [16] [17] [18] [19]   ← Minutes (binary)
-[20] [21] [22] [23] [24]   ← Seconds indicator
+[0][1][2][3]            ← hours, 4 bits (J1-J4 / Dh1-Dh4)
+[4][5][6][7][8][9]      ← minutes, 6 bits (J5-J10 / Dm1-Dm6)
 ```
 
 ## ⚙️ Configuration
@@ -87,8 +89,9 @@ WIFI_PASSWORD = "YourPassword"
 TIMEZONE_OFFSET = -8  # PST = -8, EST = -5, GMT = 0
 
 # Hardware
-NEOPIXEL_PIN = 16
-NUM_PIXELS = 25
+NEOPIXEL_PIN = 2
+DIMMER_PIN = 26
+NUM_PIXELS = 10
 
 # Display
 DEFAULT_BRIGHTNESS = 50  # 10-100%
@@ -142,6 +145,7 @@ make format         # Format code with black
 
 ```
 ├── main.py                 # Main MicroPython application
+├── ds3231.py               # DS3231 RTC driver (battery-backed time)
 ├── config.py              # Configuration settings
 ├── install_micropython.py # Installation helper script
 ├── Makefile               # Development workflow
@@ -150,20 +154,9 @@ make format         # Format code with black
 
 ### Binary Time Format
 
-The binary clock displays time using a 5x5 grid of NeoPixels:
-
-- **Hours (0-23)**: Top 2 rows (10 bits)
-- **Minutes (0-59)**: Middle 2 rows (10 bits)  
-- **Seconds**: Bottom center pixel blinks every second
-
-Each bit represents a power of 2, read from right to left:
-- `1` = Pink pixel (LED on)
-- `0` = Dark pixel (LED off)
-
-Example: 14:35:42
-- Hours (14) = `0000001110` binary
-- Minutes (35) = `0000100011` binary
-- Seconds (42) = Even, so center pixel is ON
+- **Hours (1-12)**: pixels 0-3, most significant bit first (left to right by default; reversible in the web page)
+- **Minutes (0-59)**: pixels 4-9, most significant bit first
+- Lit = pink, off = dark
 
 ## 🎨 Customization
 

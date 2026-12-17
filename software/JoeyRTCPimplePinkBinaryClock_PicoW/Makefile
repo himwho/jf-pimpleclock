@@ -1,21 +1,21 @@
 # Pimple Pink Binary Clock - MicroPython Makefile
 # This Makefile helps with MicroPython development workflow
 
-.PHONY: help install flash upload config test clean monitor deps lint format test-leds test-web test-binary test-main ip get-ip
+.PHONY: help install flash upload config test clean monitor deps lint format test-leds test-web test-binary test-main ip get-ip detect-device list-devices install-deps
 
 # Configuration
 PYTHON := python3
 PIP := pip3
-DEVICE_PORT := /dev/tty.usbmodem1201
+DEVICE_PORT := $(shell ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1 || echo "/dev/tty.usbmodem_NOT_FOUND")
 BAUD_RATE := 115200
 
 # Files to upload to Pico W
-UPLOAD_FILES := main.py config.py
-TEST_FILES := test_leds.py test_web.py test_binary_time.py
+UPLOAD_FILES := main.py config.py led_test.py ds3231.py
+TEST_FILES := test_leds.py test_web.py
 
 # MicroPython firmware
 FIRMWARE_URL := https://micropython.org/resources/firmware/RPI_PICO_W-20250415-v1.25.0.uf2
-FIRMWARE_FILE := micropython-firmware-pico-w-290622.uf2
+FIRMWARE_FILE := RPI_PICO_W-20250415-v1.25.0.uf2
 
 # Colors for output
 RED := \033[0;31m
@@ -35,12 +35,17 @@ help: ## Show this help message
 	@echo ""
 	@echo "$(GREEN)Quick start:$(NC)"
 	@echo "  1. make deps           # Install dependencies"
+	@echo "  2. make install        # Install full binary clock (includes deps)"
 	@echo "  3. make monitor        # Monitor serial output"
-	@echo "  4. make install        # Install full binary clock"
+	@echo ""
+	@echo "$(GREEN)Individual steps:$(NC)"
+	@echo "  - make flash           # Flash MicroPython firmware"
+	@echo "  - make upload          # Upload Python files"
+	@echo "  - make install-deps    # Install MicroPython packages"
 
 deps: ## Install Python dependencies
 	@echo "$(BLUE)Installing Python dependencies...$(NC)"
-	$(PIP) install pyserial adafruit-ampy black flake8
+	$(PIP) install pyserial adafruit-ampy black flake8 mpremote
 	@echo "$(GREEN)✅ Dependencies installed$(NC)"
 
 download-firmware: ## Download MicroPython firmware
@@ -88,28 +93,38 @@ upload-manual: ## Manual upload with detailed debugging
 	@echo "$(YELLOW)Trying ampy upload...$(NC)"
 	@ampy -p $(DEVICE_PORT) put main.py || echo "$(RED)Upload failed$(NC)"
 
-upload: ## Upload Python files to Pico W
+upload: ## Upload Python files to Pico W (auto-detects device or uses DEVICE_PORT)
 	@echo "$(BLUE)📁 Uploading files to Pico W...$(NC)"
-	@if [ ! -c $(DEVICE_PORT) ]; then \
-		echo "$(YELLOW)⚠️  Device not found at $(DEVICE_PORT)$(NC)"; \
-		echo "$(YELLOW)Available devices:$(NC)"; \
-		ls /dev/tty* | grep -E "(ACM|USB|usbmodem)" || echo "No USB devices found"; \
-		echo "$(YELLOW)Update DEVICE_PORT in Makefile or set it: make upload DEVICE_PORT=/dev/ttyUSB0$(NC)"; \
-		exit 1; \
-	fi
-	@echo "$(BLUE)Stopping any running programs...$(NC)"
-	@$(PYTHON) -c "import serial; s=serial.Serial('$(DEVICE_PORT)', $(BAUD_RATE), timeout=1); s.write(b'\\x03\\x03\\x04'); s.close()" || true
-	@sleep 2
-	@for file in $(UPLOAD_FILES); do \
+	@if [ "$(DEVICE_PORT)" = "/dev/tty.usbmodem_NOT_FOUND" ] || [ -z "$(DEVICE_PORT)" ]; then \
+		echo "$(BLUE)🔍 Auto-detecting Pico W device...$(NC)"; \
+		DETECTED_PORT=$$(ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1); \
+		if [ -z "$$DETECTED_PORT" ]; then \
+			echo "$(RED)❌ No USB serial device found$(NC)"; \
+			echo "$(YELLOW)💡 Make sure your Pico W is connected$(NC)"; \
+			echo "$(YELLOW)📋 Available devices:$(NC)"; \
+			ls /dev/tty* 2>/dev/null | grep -E "(ACM|USB|usbmodem)" || echo "   No USB devices found"; \
+			echo "$(YELLOW)🔧 Manual override: make upload DEVICE_PORT=/dev/tty.usbmodem1234$(NC)"; \
+			exit 1; \
+		fi; \
+		echo "$(GREEN)✅ Auto-detected device: $$DETECTED_PORT$(NC)"; \
+		USE_PORT=$$DETECTED_PORT; \
+	else \
+		echo "$(GREEN)✅ Using specified device: $(DEVICE_PORT)$(NC)"; \
+		USE_PORT=$(DEVICE_PORT); \
+	fi; \
+	echo "$(BLUE)Stopping any running programs...$(NC)"; \
+	$(PYTHON) -c "import serial; s=serial.Serial('$$USE_PORT', $(BAUD_RATE), timeout=1); s.write(b'\\x03\\x03\\x04'); s.close()" || true; \
+	sleep 2; \
+	for file in $(UPLOAD_FILES); do \
 		if [ -f $$file ]; then \
 			echo "$(BLUE)Uploading $$file...$(NC)"; \
 			uploaded=false; \
 			for attempt in 1 2 3; do \
-				if ampy -p $(DEVICE_PORT) put $$file; then \
+				if ampy -p $$USE_PORT put $$file; then \
 					echo "$(GREEN)✅ Uploaded $$file with ampy$(NC)"; \
 					uploaded=true; \
 					break; \
-				elif command -v mpremote >/dev/null 2>&1 && mpremote connect $(DEVICE_PORT) cp $$file :$$file; then \
+				elif command -v mpremote >/dev/null 2>&1 && mpremote connect $$USE_PORT cp $$file :$$file; then \
 					echo "$(GREEN)✅ Uploaded $$file with mpremote$(NC)"; \
 					uploaded=true; \
 					break; \
@@ -120,15 +135,55 @@ upload: ## Upload Python files to Pico W
 			done; \
 			if [ "$$uploaded" = "false" ]; then \
 				echo "$(RED)❌ Failed to upload $$file after 3 attempts$(NC)"; \
-				echo "$(YELLOW)Try manually: ampy -p $(DEVICE_PORT) put $$file$(NC)"; \
+				echo "$(YELLOW)Try manually: ampy -p $$USE_PORT put $$file$(NC)"; \
 				exit 1; \
 			fi; \
 		else \
 			echo "$(RED)❌ File not found: $$file$(NC)"; \
 			exit 1; \
 		fi; \
-	done
-	@echo "$(GREEN)🎉 All files uploaded!$(NC)"
+	done; \
+	echo "$(GREEN)🎉 All files uploaded!$(NC)"
+	@$(MAKE) reset
+
+install-deps: ## Install MicroPython package dependencies via mpremote and mip
+	@echo "$(BLUE)📦 Installing MicroPython package dependencies...$(NC)"
+	@if [ "$(DEVICE_PORT)" = "/dev/tty.usbmodem_NOT_FOUND" ] || [ -z "$(DEVICE_PORT)" ]; then \
+		echo "$(BLUE)🔍 Auto-detecting Pico W device...$(NC)"; \
+		DETECTED_PORT=$$(ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1); \
+		if [ -z "$$DETECTED_PORT" ]; then \
+			echo "$(RED)❌ No USB serial device found$(NC)"; \
+			echo "$(YELLOW)💡 Make sure your Pico W is connected and running MicroPython$(NC)"; \
+			exit 1; \
+		fi; \
+		echo "$(GREEN)✅ Auto-detected device: $$DETECTED_PORT$(NC)"; \
+		USE_PORT=$$DETECTED_PORT; \
+	else \
+		echo "$(GREEN)✅ Using specified device: $(DEVICE_PORT)$(NC)"; \
+		USE_PORT=$(DEVICE_PORT); \
+	fi; \
+	echo "$(BLUE)Installing urequests (for HTTP requests)...$(NC)"; \
+	if command -v mpremote >/dev/null 2>&1; then \
+		mpremote connect $$USE_PORT mip install urequests || echo "$(YELLOW)⚠️  urequests install failed (may already be installed)$(NC)"; \
+	else \
+		echo "$(RED)❌ mpremote not found. Install with: pip install mpremote$(NC)"; \
+		exit 1; \
+	fi; \
+	echo "$(BLUE)Installing micropython-dfplayer (for MP3 playback)...$(NC)"; \
+	mpremote connect $$USE_PORT mip install github:redoxcode/micropython-dfplayer || echo "$(YELLOW)⚠️  micropython-dfplayer install failed$(NC)"; \
+	echo "$(BLUE)Checking ntptime availability...$(NC)"; \
+	if mpremote connect $$USE_PORT exec "import ntptime; print('ntptime already available')"; then \
+		echo "$(GREEN)✅ ntptime is available$(NC)"; \
+	else \
+		echo "$(BLUE)Installing ntptime...$(NC)"; \
+		mpremote connect $$USE_PORT mip install ntptime || echo "$(YELLOW)⚠️  ntptime install failed$(NC)"; \
+	fi; \
+	echo "$(GREEN)🎉 Package installation complete!$(NC)"; \
+	echo "$(GREEN)Installed packages:$(NC)"; \
+	echo "  - urequests (HTTP requests for timezone detection)"; \
+	echo "  - micropython-dfplayer (MP3 audio playback)"; \
+	echo "  - ntptime (NTP time synchronization)"
+	@$(MAKE) reset
 
 install: ## Complete installation (flash + upload + config)
 	@echo "$(GREEN)🎉 Installation starting...$(NC)"
@@ -168,6 +223,9 @@ install: ## Complete installation (flash + upload + config)
 	@echo ""
 	@echo "$(GREEN)Step 3: Uploading Python files$(NC)"
 	@$(MAKE) upload
+	@echo ""
+	@echo "$(GREEN)Step 4: Installing MicroPython package dependencies$(NC)"
+	@$(MAKE) install-deps
 	@echo ""
 	@echo "$(GREEN)🎉 Installation complete!$(NC)"
 	@echo ""
@@ -274,6 +332,7 @@ upload-tests: ## Upload test files to Pico W
 		echo "$(YELLOW)Try: make reset && make upload-tests$(NC)"; \
 		exit 1; \
 	fi
+	@$(MAKE) reset
 
 test: ## Run basic connectivity test
 	@echo "$(BLUE)🧪 Testing Pico W connectivity...$(NC)"
@@ -316,16 +375,6 @@ clean: ## Clean build artifacts and temporary files
 	rm -rf .pytest_cache
 	@echo "$(GREEN)✅ Cleanup complete$(NC)"
 
-backup: ## Backup current files from Pico W
-	@echo "$(BLUE)💾 Backing up files from Pico W...$(NC)"
-	@mkdir -p backup
-	@for file in $(UPLOAD_FILES); do \
-		echo "$(BLUE)Backing up $$file...$(NC)"; \
-		ampy -p $(DEVICE_PORT) get $$file backup/$$file 2>/dev/null || \
-		echo "$(YELLOW)⚠️  Could not backup $$file$(NC)"; \
-	done
-	@echo "$(GREEN)✅ Backup complete (check backup/ directory)$(NC)"
-
 status: ## Show project status
 	@echo "$(CYAN)🕐 Pimple Pink Binary Clock - Status$(NC)"
 	@echo "$(CYAN)================================$(NC)"
@@ -357,29 +406,40 @@ status: ## Show project status
 	@$(PYTHON) -c "import serial" 2>/dev/null && echo "  $(GREEN)✅ pyserial$(NC)" || echo "  $(RED)❌ pyserial$(NC)"
 	@command -v ampy >/dev/null 2>&1 && echo "  $(GREEN)✅ ampy$(NC)" || echo "  $(RED)❌ ampy$(NC)"
 
-test-leds: ## Run LED test script
-	@echo "$(BLUE)🎨 Running LED test...$(NC)"
-	@$(PYTHON) run_test.py test_leds.py $(DEVICE_PORT)
-
-test-web: ## Run web server test
+test-web: ## Run web server test (auto-detects device)
 	@echo "$(BLUE)🌐 Running web server test...$(NC)"
-	@$(PYTHON) run_test.py test_web.py $(DEVICE_PORT)
+	@$(PYTHON) run_test.py test_web.py
 	@echo "$(YELLOW)Note: Web server will keep running. Use make reset to stop.$(NC)"
 
-test-binary: ## Run binary time display test
-	@echo "$(BLUE)⏰ Running binary time test...$(NC)"
-	@$(PYTHON) run_test.py test_binary_time.py $(DEVICE_PORT)
-
-test-main: ## Run main binary clock program
+test-main: ## Run main binary clock program (auto-detects device)
 	@echo "$(BLUE)🕐 Running main binary clock...$(NC)"
-	@$(PYTHON) run_test.py main.py $(DEVICE_PORT)
+	@$(PYTHON) run_test.py main.py
 	@echo "$(YELLOW)Note: Main program will keep running. Use make reset to stop.$(NC)"
 
-ip: ## Get Pico W IP address
+ip: ## Get Pico W IP address (auto-detects device)
 	@echo "$(BLUE)🔍 Getting Pico W IP address...$(NC)"
-	@$(PYTHON) get_ip.py $(DEVICE_PORT)
+	@$(PYTHON) get_ip.py
 
 get-ip: ip ## Alias for ip command
+
+detect-device: ## Auto-detect connected USB serial devices
+	@echo "$(BLUE)🔍 Auto-detecting USB serial devices...$(NC)"
+	@DETECTED_PORT=$$(ls /dev/tty.usbmodem* 2>/dev/null | head -1 || ls /dev/ttyACM* 2>/dev/null | head -1); \
+	if [ -n "$$DETECTED_PORT" ]; then \
+		echo "$(GREEN)✅ Found device: $$DETECTED_PORT$(NC)"; \
+	else \
+		echo "$(RED)❌ No USB serial devices found$(NC)"; \
+		echo "$(YELLOW)💡 Make sure your Pico W is connected$(NC)"; \
+	fi
+
+list-devices: ## List all USB serial devices
+	@echo "$(BLUE)📋 Listing USB serial devices...$(NC)"
+	@echo "$(YELLOW)usbmodem devices (macOS):$(NC)"
+	@ls /dev/tty.usbmodem* 2>/dev/null || echo "   None found"
+	@echo "$(YELLOW)ACM devices (Linux):$(NC)"
+	@ls /dev/ttyACM* 2>/dev/null || echo "   None found"
+	@echo "$(YELLOW)All tty devices with USB/ACM/usbmodem:$(NC)"
+	@ls /dev/tty* 2>/dev/null | grep -E "(ACM|USB|usbmodem)" || echo "   None found"
 
 # Default target
 .DEFAULT_GOAL := help 

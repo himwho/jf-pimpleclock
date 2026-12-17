@@ -1,20 +1,25 @@
 # Pimple Pink Binary Clock Configuration
 
 # WiFi Settings
-WIFI_SSID = "sistersweetheart"
-WIFI_PASSWORD = "sabrinacunningham"
+WIFI_SSID = "YOUR_WIFI_NETWORK"
+WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"
 
 # Hardware Configuration
 NEOPIXEL_PIN = 2
-NUM_PIXELS = 10  # 5x5 grid
+DIMMER_PIN = 3
+SWITCH_1_PIN = 18
+SWITCH_2_PIN = 19
+SWITCH_3_PIN = 20
+SWITCH_4_PIN = 21
+NUM_PIXELS = 10
 
 # Time Settings
-TIMEZONE_OFFSET = -8  # Hours from UTC (PST = -8, EST = -5, GMT = 0)
+TIMEZONE_OFFSET = -5  # Hours from UTC (PST = -8, EST = -5, GMT = 0)
 NTP_SERVER = "pool.ntp.org"
 UPDATE_INTERVAL = 3600  # Sync time every hour (seconds)
 
 # Display Settings
-DEFAULT_BRIGHTNESS = 50  # 10-100%
+DEFAULT_BRIGHTNESS = 100  # 10-100%
 DEFAULT_MODE = "binary"  # "binary" or "rainbow"
 
 # Colors (RGB values 0-255)

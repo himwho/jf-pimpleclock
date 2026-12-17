@@ -5,9 +5,26 @@ Get IP address from Pico W
 import serial
 import time
 import sys
+import glob
 
-def get_pico_ip(device_port='/dev/tty.usbmodem1201', baud_rate=115200):
+def find_usb_device():
+    """Find USB serial device (simple pattern matching)"""
+    # Try usbmodem first (macOS), then ACM (Linux)
+    devices = glob.glob('/dev/tty.usbmodem*') + glob.glob('/dev/ttyACM*')
+    return devices[0] if devices else None
+
+def get_pico_ip(device_port=None, baud_rate=115200):
     """Get IP address from connected Pico W"""
+    # Auto-detect device if not specified
+    if device_port is None:
+        device_port = find_usb_device()
+        if device_port is None:
+            print("❌ No USB serial device found")
+            print("💡 Make sure your Pico W is connected")
+            return None
+    
+    print(f"📡 Using device: {device_port}")
+    
     try:
         s = serial.Serial(device_port, baud_rate, timeout=2)
         
@@ -58,5 +75,5 @@ def get_pico_ip(device_port='/dev/tty.usbmodem1201', baud_rate=115200):
         return None
 
 if __name__ == "__main__":
-    device_port = sys.argv[1] if len(sys.argv) > 1 else '/dev/tty.usbmodem1201'
+    device_port = sys.argv[1] if len(sys.argv) > 1 else None  # None triggers auto-detection
     get_pico_ip(device_port) 

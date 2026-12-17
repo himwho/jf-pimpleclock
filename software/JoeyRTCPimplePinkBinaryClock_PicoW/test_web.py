@@ -7,8 +7,7 @@ import time
 from machine import Pin
 
 # Configuration
-WIFI_SSID = "sistersweetheart"
-WIFI_PASSWORD = "sabrinacunningham"
+from config import WIFI_SSID, WIFI_PASSWORD  # credentials live in config.py only
 
 # Hardware
 onboard_led = Pin("LED", Pin.OUT)
@@ -84,8 +83,8 @@ def simple_webpage():
     </head>
     <body>
         <div class="container">
-            <h1>🕐 Pimple Pink Binary Clock</h1>
-            <h2>✅ Web Server Test Successful!</h2>
+            <h1>Pimple Pink Binary Clock</h1>
+            <h2>Web Server Test Successful!</h2>
             
             <div class="status">
                 <p><strong>Status:</strong> Web server is running correctly</p>
@@ -109,14 +108,32 @@ def simple_webpage():
             
             function testLEDs() {
                 document.getElementById('result').innerHTML = 
-                    '<p style="color: #00ff19;">🎨 LED test command sent!</p>';
-                fetch('/test-leds');
+                    '<p style="color: #00ff19;">🎨 Running LED test... Check your NeoPixel strip!</p>';
+                fetch('/test-leds')
+                    .then(response => response.text())
+                    .then(data => {
+                        document.getElementById('result').innerHTML = 
+                            '<p style="color: #00ff19;">' + data + '</p>';
+                    })
+                    .catch(error => {
+                        document.getElementById('result').innerHTML = 
+                            '<p style="color: red;">❌ Error: ' + error + '</p>';
+                    });
             }
             
             function testTime() {
                 document.getElementById('result').innerHTML = 
-                    '<p style="color: #00ff19;">🕐 Time sync command sent!</p>';
-                fetch('/test-time');
+                    '<p style="color: #00ff19;">⏰ Running binary time test... Check your NeoPixel strip!</p>';
+                fetch('/test-time')
+                    .then(response => response.text())
+                    .then(data => {
+                        document.getElementById('result').innerHTML = 
+                            '<p style="color: #00ff19;">' + data + '</p>';
+                    })
+                    .catch(error => {
+                        document.getElementById('result').innerHTML = 
+                            '<p style="color: red;">❌ Error: ' + error + '</p>';
+                    });
             }
             
             // Update time every second
@@ -134,22 +151,34 @@ def handle_request(client_socket):
         request = client_socket.recv(1024).decode()
         print(f"Request: {request.split()[0:2] if request else 'Empty'}")
         
-        if 'GET /' in request:
-            # Main page
-            response_body = simple_webpage()
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
-            
-        elif 'GET /test-leds' in request:
-            # LED test endpoint
-            print("🎨 LED test requested")
-            response_body = "LED test triggered"
+        if 'GET /test-leds' in request:
+            # LED test endpoint (check this first!)
+            print("🎨 LED test requested - Running test...")
+            try:
+                # Import and run LED test
+                exec(open('test_leds.py').read())
+                response_body = "✅ LED test completed! Check your NeoPixel strip for the light patterns."
+            except Exception as e:
+                print(f"LED test error: {e}")
+                response_body = f"❌ LED test failed: {e}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
             
         elif 'GET /test-time' in request:
-            # Time test endpoint
-            print("🕐 Time test requested")
-            response_body = "Time sync triggered"
+            # Time test endpoint  
+            print("🕐 Binary time test requested - Running test...")
+            try:
+                # Import and run binary time test
+                exec(open('test_binary_time.py').read())
+                response_body = "✅ Binary time test completed! Check your NeoPixel strip for the time display."
+            except Exception as e:
+                print(f"Binary time test error: {e}")
+                response_body = f"❌ Binary time test failed: {e}"
             response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{response_body}"
+            
+        elif 'GET /' in request and 'test' not in request:
+            # Main page (only if it's exactly "/" and doesn't contain "test")
+            response_body = simple_webpage()
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{response_body}"
             
         else:
             # 404 Not Found
